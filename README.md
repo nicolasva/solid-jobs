@@ -344,6 +344,15 @@ SOLID_JOBS_TORTURE=1 STRESS_JOBS=100000 bundle exec rake torture
 SOLID_JOBS_SOAK=1 SOLID_JOBS_SOAK_SECONDS=86400 bundle exec rake soak
 ```
 
+The SolidEngine tests skip unless `SOLID_ENGINE_BIN` points at a
+`solid-engine-server` binary. Each run ends with a summary: seed, Ruby, Redis
+and `SOLID_ENGINE_BIN` (with its SHA-256), Ractors still running and every
+skipped test with its reason. With `SOLID_JOBS_TEST_WATCHDOG=<seconds>`, a
+test that runs longer than that ends the run with exit status 124 after
+printing every thread backtrace. A run that still has Ractors running after
+the last test also ends with exit status 124, and names the tests that left
+them, instead of waiting for them forever at exit.
+
 ## Migrating from Sidekiq
 
 There is no transparent migration path because compatibility is intentionally

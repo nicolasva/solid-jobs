@@ -3,6 +3,7 @@
 $LOAD_PATH.unshift(File.expand_path("../../lib", __dir__))
 
 require "solid_jobs"
+require_relative "integration_jobs"
 
 class CrashWorkerJob
   include SolidJobs::Task
@@ -10,17 +11,6 @@ class CrashWorkerJob
   def execute_task
     SolidJobs.config.redis_pool.call("SET", "solid-jobs:crash-started", "1")
     sleep 60
-  end
-end
-
-class AfterEffectCrashJob
-  include SolidJobs::Task
-
-  def execute_task
-    SolidJobs.config.redis_pool.pipelined do |pipeline|
-      pipeline.call("INCR", "solid-jobs:effect-count")
-      pipeline.call("HINCRBY", "solid-jobs:effect-attempts", task_id, 1)
-    end
   end
 end
 

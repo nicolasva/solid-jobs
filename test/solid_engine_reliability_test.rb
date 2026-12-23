@@ -26,8 +26,8 @@ class SolidEngineReliabilityTest < Minitest::Test
   end
 
   def teardown
-    @pids.each { |pid| kill(pid, "KILL") }
-    @pids.each { |pid| reap(pid) }
+    Array(@pids).each { |pid| kill(pid, "KILL") }
+    Array(@pids).each { |pid| reap(pid) }
     @client&.close
     FileUtils.remove_entry(@dir) if @dir
     %w[RELIABILITY_LOG RELIABILITY_SLOW RELIABILITY_SLOW_INDEX].each { |key| ENV.delete(key) }

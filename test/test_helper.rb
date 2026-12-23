@@ -2,6 +2,10 @@
 
 require "minitest/autorun"
 require "solid_jobs"
+require_relative "support/watchdog"
+require_relative "support/run_summary"
+
+SolidJobsTestWatchdog.install
 
 class Minitest::Test
   def setup

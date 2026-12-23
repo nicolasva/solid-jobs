@@ -4,6 +4,7 @@ require_relative "test_helper"
 require_relative "support/redis_test_server"
 require_relative "support/redis_fault_proxy"
 require_relative "support/reliability_test_support"
+require_relative "support/integration_jobs"
 require "rbconfig"
 
 class FailingTelemetryInstrumenter
@@ -28,34 +29,6 @@ class GracefulJob
     SolidJobs.config.redis_pool.call("SET", "solid-jobs:graceful-started", "1")
     sleep duration
     SolidJobs.config.redis_pool.call("SET", "solid-jobs:graceful-completed", "1")
-  end
-
-  class AfterEffectCrashJob
-    include SolidJobs::Task
-
-    def execute_task
-      SolidJobs.config.redis_pool.pipelined do |pipeline|
-        pipeline.call("INCR", "solid-jobs:effect-count")
-        pipeline.call("HINCRBY", "solid-jobs:effect-attempts", task_id, 1)
-      end
-    end
-
-    class AckWindowJob
-      include SolidJobs::Task
-
-      def execute_task
-        SolidJobs.config.redis_pool.call("INCR", "solid-jobs:ack-effect")
-      end
-    end
-
-    class AckWindowInterceptor
-      def around(_context)
-        result = yield
-        SolidJobs.config.redis_pool.call("SET", "solid-jobs:ack-window", "1")
-        sleep 0.2
-        result
-      end
-    end
   end
 end
 
@@ -473,189 +446,189 @@ class IntegrationTest < Minitest::Test
       Process.kill("KILL", pid)
       Process.wait(pid)
     end
+  end
 
-    def test_crash_after_application_effect_before_ack_replays_job
-      job_id = SecureRandom.uuid
-      SolidJobs::Publisher.new(config: @config).publish(
-        "task" => "AfterEffectCrashJob",
-        "arguments" => [],
-        "channel" => "default",
-        "id" => job_id,
-        "max_failures" => 0,
-      )
-      script = File.expand_path("support/crash_worker.rb", __dir__)
-      pid = Process.spawn(
-        RbConfig.ruby,
-        script,
-        @redis_config.server_url,
-        "after-execution",
-        out: File::NULL,
-        err: File::NULL,
-      )
-      wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:after-execution") == "1" }
-      assert_equal "1", @config.redis_pool.call("GET", "solid-jobs:effect-count")
-      assert_equal 1, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+  def test_crash_after_application_effect_before_ack_replays_job
+    job_id = SecureRandom.uuid
+    SolidJobs::Publisher.new(config: @config).publish(
+      "task" => "AfterEffectCrashJob",
+      "arguments" => [],
+      "channel" => "default",
+      "id" => job_id,
+      "max_failures" => 0,
+    )
+    script = File.expand_path("support/crash_worker.rb", __dir__)
+    pid = Process.spawn(
+      RbConfig.ruby,
+      script,
+      @redis_config.server_url,
+      "after-execution",
+      out: File::NULL,
+      err: File::NULL,
+    )
+    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:after-execution") == "1" }
+    assert_equal "1", @config.redis_pool.call("GET", "solid-jobs:effect-count")
+    assert_equal 1, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
 
+    Process.kill("KILL", pid)
+    Process.wait(pid)
+    pid = nil
+    SolidJobs::Recovery.call(config: @config)
+    recovered = JSON.parse(@config.redis_pool.call("LINDEX", "solid_jobs:channel:default", -1))
+    assert_equal job_id, recovered["id"]
+    server = SolidJobs::Conductor.new(config: @config).start
+    wait_until(5) { @config.redis_pool.call("HGET", "solid-jobs:effect-attempts", job_id) == "2" }
+    server.stop
+
+    assert_equal "2", @config.redis_pool.call("GET", "solid-jobs:effect-count")
+    assert_equal "2", @config.redis_pool.call("HGET", "solid-jobs:effect-attempts", job_id)
+    assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+  ensure
+    server&.stop if server&.running?
+    if pid
       Process.kill("KILL", pid)
       Process.wait(pid)
-      pid = nil
-      SolidJobs::Recovery.call(config: @config)
-      recovered = JSON.parse(@config.redis_pool.call("LINDEX", "solid_jobs:channel:default", -1))
-      assert_equal job_id, recovered["id"]
-      server = SolidJobs::Conductor.new(config: @config).start
-      wait_until(5) { @config.redis_pool.call("HGET", "solid-jobs:effect-attempts", job_id) == "2" }
-      server.stop
-
-      assert_equal "2", @config.redis_pool.call("GET", "solid-jobs:effect-count")
-      assert_equal "2", @config.redis_pool.call("HGET", "solid-jobs:effect-attempts", job_id)
-      assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
-    ensure
-      server&.stop if server&.running?
-      if pid
-        Process.kill("KILL", pid)
-        Process.wait(pid)
-      end
-
-      def test_two_recoverers_atomically_restore_each_job_once
-        identity = "#{Socket.gethostname}:999999:dead"
-        reserved = SolidJobs::Keyspace.claimed(identity, 0)
-        expected = 100.times.map do |index|
-          JSON.generate(
-            "task" => "RedisResultJob",
-            "arguments" => [index],
-            "channel" => "default",
-            "id" => format("%024x", index),
-          )
-        end
-        @config.redis_pool.call("LPUSH", reserved, *expected)
-
-        results = 2.times.map do
-          Thread.new { SolidJobs::Recovery.call(config: @config).result }
-        end.map(&:value)
-        restored = @config.redis_pool.call("LRANGE", "solid_jobs:channel:default", 0, -1)
-
-        assert_equal 100, results.sum
-        assert_equal 100, restored.length
-        assert_equal expected.sort, restored.sort
-        assert_equal 0, @config.redis_pool.call("LLEN", reserved)
-      end
-
-      def test_collective_process_crash_recovers_all_reserved_jobs
-        12.times do |index|
-          SolidJobs::Publisher.new(config: @config).publish(
-            "task" => "CrashWorkerJob",
-            "arguments" => [],
-            "channel" => "default",
-            "id" => format("%024x", index),
-            "max_failures" => 0,
-          )
-        end
-        script = File.expand_path("support/crash_worker.rb", __dir__)
-        pid = Process.spawn(
-          RbConfig.ruby,
-          script,
-          @redis_config.server_url,
-          "during-execution",
-          "4",
-          out: File::NULL,
-          err: File::NULL,
-        )
-        wait_until(5) { scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) } == 4 }
-
-        Process.kill("KILL", pid)
-        Process.wait(pid)
-        pid = nil
-        recovered = SolidJobs::Recovery.call(config: @config).result
-        total = @config.redis_pool.call("LLEN", "solid_jobs:channel:default") +
-          scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
-
-        assert_equal 4, recovered
-        assert_equal 12, total
-      ensure
-        if pid
-          Process.kill("KILL", pid)
-          Process.wait(pid)
-        end
-      end
-
-      def test_connection_lost_before_ack_replays_reserved_job
-        proxy = RedisFaultProxy.new(@redis_config.server_url).start
-        proxy_redis = SolidRedis::Config.new(
-          url: proxy.url,
-          timeout: 0.1,
-          reconnect_attempts: 0,
-        )
-        proxy_config = SolidJobs::Blueprint.new(redis: proxy_redis, concurrency: 1)
-        proxy_config.execute_interceptors.use(AckWindowInterceptor)
-        SolidJobs.use_config(proxy_config)
-        AckWindowJob.enqueue
-        server = SolidJobs::Conductor.new(config: proxy_config).start
-        wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-window") == "1" }
-        proxy.cut!
-        sleep 0.4
-        proxy.restore!
-        wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-effect") == "2" }
-        server.stop
-
-        assert_equal "2", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
-        assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
-      ensure
-        server&.stop if server&.running?
-        proxy_config&.close
-        proxy&.stop
-        SolidJobs.use_config(@config)
-      end
-
-      def test_ack_executed_but_response_lost_does_not_lose_or_replay_job
-        proxy = RedisFaultProxy.new(@redis_config.server_url).start
-        proxy_redis = SolidRedis::Config.new(
-          url: proxy.url,
-          timeout: 0.1,
-          reconnect_attempts: 0,
-        )
-        proxy_config = SolidJobs::Blueprint.new(redis: proxy_redis, concurrency: 1)
-        SolidJobs.use_config(proxy_config)
-        proxy.drop_next_response_for!("LREM")
-        AckWindowJob.enqueue
-        server = SolidJobs::Conductor.new(config: proxy_config).start
-        wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-effect") == "1" }
-        sleep 0.5
-        server.stop
-
-        assert_equal "1", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
-        assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
-        assert_equal 0, @config.redis_pool.call("LLEN", "solid_jobs:channel:default")
-      ensure
-        server&.stop if server&.running?
-        proxy_config&.close
-        proxy&.stop
-        SolidJobs.use_config(@config)
-      end
-
-      def test_backpressure_limits_reservations_to_processor_capacity
-        @config.concurrency = 4
-        100.times do |index|
-          SolidJobs::Publisher.new(config: @config).publish(
-            "task" => GracefulJob,
-            "arguments" => [1],
-            "channel" => "default",
-            "id" => format("%024x", index),
-            "max_failures" => 0,
-          )
-        end
-        server = SolidJobs::Conductor.new(config: @config).start
-        wait_until(3) do
-          scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) } == 4
-        end
-
-        reserved = scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
-        queued = @config.redis_pool.call("LLEN", "solid_jobs:channel:default")
-        assert_equal 4, reserved
-        assert_operator queued, :>=, 96
-      ensure
-        server&.stop if server&.running?
-      end
     end
+  end
+
+  def test_two_recoverers_atomically_restore_each_job_once
+    identity = "#{Socket.gethostname}:999999:dead"
+    reserved = SolidJobs::Keyspace.claimed(identity, 0)
+    expected = 100.times.map do |index|
+      JSON.generate(
+        "task" => "RedisResultJob",
+        "arguments" => [index],
+        "channel" => "default",
+        "id" => format("%024x", index),
+      )
+    end
+    @config.redis_pool.call("LPUSH", reserved, *expected)
+
+    results = 2.times.map do
+      Thread.new { SolidJobs::Recovery.call(config: @config).result }
+    end.map(&:value)
+    restored = @config.redis_pool.call("LRANGE", "solid_jobs:channel:default", 0, -1)
+
+    assert_equal 100, results.sum
+    assert_equal 100, restored.length
+    assert_equal expected.sort, restored.sort
+    assert_equal 0, @config.redis_pool.call("LLEN", reserved)
+  end
+
+  def test_collective_process_crash_recovers_all_reserved_jobs
+    12.times do |index|
+      SolidJobs::Publisher.new(config: @config).publish(
+        "task" => "CrashWorkerJob",
+        "arguments" => [],
+        "channel" => "default",
+        "id" => format("%024x", index),
+        "max_failures" => 0,
+      )
+    end
+    script = File.expand_path("support/crash_worker.rb", __dir__)
+    pid = Process.spawn(
+      RbConfig.ruby,
+      script,
+      @redis_config.server_url,
+      "during-execution",
+      "4",
+      out: File::NULL,
+      err: File::NULL,
+    )
+    wait_until(5) { scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) } == 4 }
+
+    Process.kill("KILL", pid)
+    Process.wait(pid)
+    pid = nil
+    recovered = SolidJobs::Recovery.call(config: @config).result
+    total = @config.redis_pool.call("LLEN", "solid_jobs:channel:default") +
+      scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+
+    assert_equal 4, recovered
+    assert_equal 12, total
+  ensure
+    if pid
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+    end
+  end
+
+  def test_connection_lost_before_ack_replays_reserved_job
+    proxy = RedisFaultProxy.new(@redis_config.server_url).start
+    proxy_redis = SolidRedis::Config.new(
+      url: proxy.url,
+      timeout: 0.1,
+      reconnect_attempts: 0,
+    )
+    proxy_config = SolidJobs::Blueprint.new(redis: proxy_redis, concurrency: 1)
+    proxy_config.execute_interceptors.use(AckWindowInterceptor)
+    SolidJobs.use_config(proxy_config)
+    AckWindowJob.enqueue
+    server = SolidJobs::Conductor.new(config: proxy_config).start
+    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-window") == "1" }
+    proxy.cut!
+    sleep 0.4
+    proxy.restore!
+    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-effect") == "2" }
+    server.stop
+
+    assert_equal "2", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
+    assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+  ensure
+    server&.stop if server&.running?
+    proxy_config&.close
+    proxy&.stop
+    SolidJobs.use_config(@config)
+  end
+
+  def test_ack_executed_but_response_lost_does_not_lose_or_replay_job
+    proxy = RedisFaultProxy.new(@redis_config.server_url).start
+    proxy_redis = SolidRedis::Config.new(
+      url: proxy.url,
+      timeout: 0.1,
+      reconnect_attempts: 0,
+    )
+    proxy_config = SolidJobs::Blueprint.new(redis: proxy_redis, concurrency: 1)
+    SolidJobs.use_config(proxy_config)
+    proxy.drop_next_response_for!("LREM")
+    AckWindowJob.enqueue
+    server = SolidJobs::Conductor.new(config: proxy_config).start
+    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-effect") == "1" }
+    sleep 0.5
+    server.stop
+
+    assert_equal "1", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
+    assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+    assert_equal 0, @config.redis_pool.call("LLEN", "solid_jobs:channel:default")
+  ensure
+    server&.stop if server&.running?
+    proxy_config&.close
+    proxy&.stop
+    SolidJobs.use_config(@config)
+  end
+
+  def test_backpressure_limits_reservations_to_processor_capacity
+    @config.concurrency = 4
+    100.times do |index|
+      SolidJobs::Publisher.new(config: @config).publish(
+        "task" => GracefulJob,
+        "arguments" => [1],
+        "channel" => "default",
+        "id" => format("%024x", index),
+        "max_failures" => 0,
+      )
+    end
+    server = SolidJobs::Conductor.new(config: @config).start
+    wait_until(3) do
+      scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) } == 4
+    end
+
+    reserved = scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+    queued = @config.redis_pool.call("LLEN", "solid_jobs:channel:default")
+    assert_equal 4, reserved
+    assert_operator queued, :>=, 96
+  ensure
+    server&.stop if server&.running?
   end
 
   private

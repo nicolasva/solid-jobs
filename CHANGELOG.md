@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Six integration tests defined inside `ensure` blocks were never run. They
+  now run; `test_two_recoverers_atomically_restore_each_job_once` fails until
+  Recovery stops re-encoding legacy payloads. A test inventory fails the suite
+  if a test method is nested again.
+- Without `SOLID_ENGINE_BIN`, the SolidEngine reliability tests no longer hide
+  a teardown `NoMethodError` behind their skip.
+
+### Added
+
+- Test runs end with a summary (seed, Ruby, Redis, `SOLID_ENGINE_BIN` and its
+  SHA-256, Ractors still running, skipped tests). `SOLID_JOBS_TEST_WATCHDOG`
+  ends a blocked test, or a run that leaves Ractors running, with exit status
+  124 and a diagnostic.
+
 ## [0.6.0] - 2026-10-19
 
 ### Added
