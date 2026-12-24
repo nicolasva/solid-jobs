@@ -16,6 +16,7 @@ class RedisFaultProxy
     @drop_command = nil
     @delay_command = nil
     @delay_seconds = nil
+    @answer = nil
   end
 
   def start
@@ -45,6 +46,34 @@ class RedisFaultProxy
     @mutex.synchronize { @drop_command = command.to_s.upcase }
   end
 
+  # Like drop_next_response_for!, but matches any exact, case-sensitive bulk
+  # argument of the request, such as a key name or a script SHA.
+  def drop_next_response_for_argument!(value)
+    @mutex.synchronize { @drop_command = value.to_s }
+  end
+
+  # True until a request has matched the armed drop.
+  def drop_pending?
+    @mutex.synchronize { !@drop_command.nil? }
+  end
+
+  # The proxy answers the next connection itself, as Redis does while
+  # loading, on a replica or at maxclients: the first request gets the error
+  # reply +message+, then the proxy closes its side of the connection.
+  def answer_next_connection_with_error!(message)
+    answer_next_connection_with!("-#{message}\r\n")
+  end
+
+  # Like answer_next_connection_with_error!, with any bytes as the reply.
+  def answer_next_connection_with!(bytes)
+    @mutex.synchronize { @answer = bytes.to_s }
+  end
+
+  # True until a connection has been answered with the armed reply.
+  def answer_pending?
+    @mutex.synchronize { !@answer.nil? }
+  end
+
   def delay_next_response_for!(command, seconds)
     @mutex.synchronize do
       @delay_command = command.to_s.upcase
@@ -65,9 +94,18 @@ class RedisFaultProxy
   def accept_connections
     loop do
       client = @server.accept
-      enabled = @mutex.synchronize { @enabled }
+      enabled, answer = @mutex.synchronize do
+        armed = @enabled ? @answer : nil
+        @answer = nil if armed
+        [@enabled, armed]
+      end
       unless enabled
         client.close
+        next
+      end
+      if answer
+        track(client)
+        Thread.new { answer_with(client, answer) }
         next
       end
       upstream = TCPSocket.new(@target_host, @target_port)
@@ -88,6 +126,20 @@ class RedisFaultProxy
     untrack(client, upstream)
     client.close rescue nil
     upstream.close rescue nil
+  end
+
+  # Reads until the client closes, so that closing does not reset the
+  # connection before the client has read the reply.
+  def answer_with(client, bytes)
+    client.readpartial(16_384)
+    client.write(bytes)
+    client.close_write
+    loop { client.readpartial(16_384) }
+  rescue EOFError, IOError, SystemCallError
+    nil
+  ensure
+    untrack(client)
+    client.close rescue nil
   end
 
   def forward_requests(client, upstream, state)

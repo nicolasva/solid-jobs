@@ -23,6 +23,8 @@ module SolidJobs
       acknowledged: "job.acknowledged",
       recovered: "job.recovered",
       dead: "job.dead",
+      quarantined: "job.quarantined",
+      promotion_blocked: "job.promotion_blocked",
     }.freeze
 
     module_function

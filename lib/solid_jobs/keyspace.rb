@@ -13,6 +13,9 @@ module SolidJobs
     PUBLICATION_PREFIX = "#{PREFIX}:publication:".freeze
     PROCESSED = "#{PREFIX}:metrics:processed".freeze
     FAILED = "#{PREFIX}:metrics:failed".freeze
+    QUARANTINE_RAW = "#{PREFIX}:quarantine:raw".freeze
+    QUARANTINE_META = "#{PREFIX}:quarantine:meta".freeze
+    PROBE_PREFIX = "#{PREFIX}:probe:".freeze
 
     module_function
 

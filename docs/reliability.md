@@ -44,6 +44,8 @@ age alone, so a legitimate long-running task is not stolen.
 
 ## Failure boundaries
 
+- Planned or retrying, once due: the task stays in its sorted set until one
+  atomic script moves it to READY or to the quarantine (see below).
 - Before claim: the task remains in `solid_jobs:channel:<name>`.
 - After claim or during `execute_task`: the task remains claimed.
 - After the application effect but before completion: recovery replays it.
@@ -54,6 +56,132 @@ age alone, so a legitimate long-running task is not stolen.
 
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
+
+Known gaps of the current development version, reproduced by the 0.6.1 audit
+(`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and scheduled for 0.6.1:
+
+- a malformed READY or claimed payload is destroyed by reservation or
+  Recovery (C02, R04a);
+- a replayed reservation can leave a task in a live node's claimed list,
+  where nothing recovers it (RR1);
+- a manual catalog `requeue` interrupted between its removal and its
+  publication loses the task (R03b);
+- Recovery can erase a reservation made by a node it wrongly judged dead
+  (R04d);
+- a retry delay or final-failure callback that fails can stop the Engine
+  while its claim is kept (R02a, R02c);
+- a channel routed to a named Redis backend with its own `url:` receives
+  tasks that no Engine consumes (B01).
+
+## Scheduled and retrying tasks
+
+Planned (`solid_jobs:planned`) and retrying (`solid_jobs:retries`) tasks are
+sorted-set members scored by their due time. On each tick the scheduler reads
+the due members in score order **without removing them**, and moves each one
+with a single Redis script:
+
+```text
+PLANNED / RETRIES --- PROMOTE (one script) -----> READY, behind a publication barrier
+        |
+        +------------ QUARANTINE (one script) --> solid_jobs:quarantine:raw / :meta
+        +------------ held: the channel routes outside this Redis keyspace; stays in place
+```
+
+`PROMOTE` checks the type of every key before its first write, because Lua
+has no rollback. It then moves the exact member only if it is still in its set
+with a due score: `ZREM`, publication barrier, `SADD` of the channel name and
+`LPUSH` of the new payload happen in the same script. A task therefore never
+leaves its set without reaching READY, and a late call cannot move an
+identical member that was scheduled again for later. Publication interceptors
+are not run again (they ran when the task was first published).
+
+**Lost replies and replays.** SolidRedis replays a command after a connection
+error, and a reply can be lost after the script ran. Promotion handles both
+without a blind retry:
+
+- Each call carries a random owner token, stored in the task's publication
+  barrier (`solid_jobs:publication:<id>`) by the same script that moves the
+  task. The barrier lasts 30 seconds, or less once the scheduler releases it.
+- A replay that finds the member gone and its own token in place returns
+  success without writing anything.
+- A replay after those 30 seconds finds neither the member nor its token, and
+  writes nothing. The member itself is the guard: a lost reply never pushes a
+  task to READY twice, whatever the delay.
+- When the scheduler sees a connection error, or an error reply (which can
+  also answer SolidRedis's replay of a call that already ran), the next tick
+  settles the call, however long Redis was unreachable in between:
+  - its token in place: the call succeeded; `job.enqueued` and
+    `job.journaled` are emitted and the barrier is released;
+  - the member still in its set: the call has not moved it, and the member is
+    promoted again with a new token. If the first call still runs later, only
+    one of the two moves the task;
+  - otherwise the outcome stays unknown: the scheduler logs
+    `SolidJobs promotion outcome unknown` with the job ID and never publishes
+    the task again.
+
+  In the last two cases the task can reach READY without its two events, and
+  is then reservable once its barrier expires.
+- A quarantine call is settled the same way: if its entry exists in
+  `solid_jobs:quarantine:raw`, the call ran and `job.quarantined` is emitted;
+  otherwise it did not, and a member that is still due is quarantined again.
+- The check itself can fail:
+  - after a connection or protocol error, the call is checked again at the
+    next tick;
+  - after an error reply (for example an ACL that refuses the key, or a server
+    that is still loading), it is not checked again, because the refusal can
+    last and must not stop the other tasks. Its outcome stays unknown: the
+    scheduler logs `outcome unknown` at most once per minute and set, then
+    goes on with the other calls and due tasks.
+
+  No task is lost in either case. If the call ran, the task is in READY once
+  and is reservable once its barrier expires, but its two events are missing
+  (for a quarantine, the entry is listed without its `job.quarantined`
+  event). If it did not run, the member is still in its set and is tried
+  again.
+
+Promotion moves each scheduled entry to READY at most once and never loses
+it; execution stays at-least-once. Nothing here makes task execution
+exactly-once.
+
+**Malformed entries** (invalid JSON, not an object, invalid `task` or
+`arguments`, or not encodable again) are moved byte for byte to
+`solid_jobs:quarantine:raw`, with the source set, a fixed reason code, the
+time, and the job ID and channel when they can be read in
+`solid_jobs:quarantine:meta`. Parser messages are not stored, because they can
+quote payload bytes. `SolidJobs::QuarantinedTasks` lists, deletes and
+requeues the entries; `IntegrityCheck` reports them as `QUARANTINED`.
+
+**Held entries.** A due task whose channel now routes to a backend outside the
+primary Redis keyspace is not migrated: it stays in its set, the read offset
+moves past it, and `job.promotion_blocked` is emitted at most once per task per
+minute. At most 1,000 entries per set and tick are skipped (held, or refused by
+Redis); the next tick resumes after the last one. `SolidJobs::HeldTasks` lists
+them. See "Switching a channel" in the README. The tasks of a Redis backend
+with its own `url:` are also held while the scheduler cannot compare its
+keyspace with the primary one (see "Redis ACLs"); the other tasks are promoted.
+
+**Errors.** Recovery and promotion run as separate phases of each tick, so an
+error in one does not stop the other. A connection error is logged once per
+tick, other errors at most once per minute per phase and error class, and the
+scheduler keeps running at its normal interval. An error reply on one entry
+(for example a channel key of the wrong type) does not stop the tick: the
+other entries are still promoted, and the next tick settles the call as
+above. A call refused before it wrote anything leaves the entry due, and a job
+behind it can wait one more tick.
+
+**Redis ACLs.** A restricted Redis user needs two key families that 0.6.0 did
+not use: `solid_jobs:quarantine:*` and, when a Redis backend has its own
+`url:`, `solid_jobs:probe:*`. Without the first, malformed entries stay in
+their set and the other due tasks are still promoted. Without the second, the
+due tasks of that backend are held, and the other ones are promoted. A warning
+names the backend and the keys to allow. The scheduler compares the keyspaces
+again after 30 seconds, so the held tasks leave their set once the ACL is
+corrected.
+
+**Rolling upgrades.** A 0.6.0 scheduler still removes due entries before
+publishing them. Both versions can run side by side: when a 0.6.0 node wins a
+race, the 0.6.1 call writes nothing. The 0.6.0 node keeps its own risks (a lost
+reply or a crash can lose the task) until it is upgraded.
 
 ## Startup isolation
 

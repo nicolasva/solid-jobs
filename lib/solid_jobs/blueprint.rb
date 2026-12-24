@@ -46,11 +46,14 @@ module SolidJobs
       @execution_mode = :ractor
       @channel_backends = {}
       @backend_adapters = {}
+      @keyspace_probes = {}
     end
 
     REDIS_ADAPTERS = %i[redis solid_redis].freeze
 
     EXECUTION_MODES = %i[ractor thread].freeze
+
+    KEYSPACE_PROBE_TTL = 30.0
 
     attr_reader :backends, :channel_backends, :execution_mode
 
@@ -85,6 +88,21 @@ module SolidJobs
     # True when any channel can leave the default Redis path.
     def routed?
       !redis_backend?(backend) || !channel_backends.empty?
+    end
+
+    # True when the due jobs of this channel stay in the primary Redis
+    # keyspace, so the scheduler can promote them atomically: the channel's
+    # backend is a Redis adapter without `url:`, or with a `url:` that reaches
+    # the same server and database as `redis_config`. The scheduler holds the
+    # due jobs of any other channel in place (see HeldTasks).
+    def local_redis_channel?(channel)
+      return true unless routed?
+
+      name = backend_name_for(channel)
+      return false unless redis_backend?(name)
+      return true unless backends.dig(name, :url)
+
+      same_redis_keyspace?(name)
     end
 
     def backend_adapter_for(channel)
@@ -278,6 +296,65 @@ module SolidJobs
     def close_adapters
       @backend_adapters.each_value(&:close)
       @backend_adapters = {}
+      @keyspace_probes = {}
+    end
+
+    # The server URLs are compared first. A URL written differently for the
+    # same keyspace (for example localhost instead of 127.0.0.1) is recognised
+    # by a short-lived probe key, written through the primary pool and read
+    # through the backend's. The probe result is cached for KEYSPACE_PROBE_TTL.
+    # If the probe cannot run (for example an ACL that refuses its key), the
+    # keyspace counts as another one: only the jobs of this backend are held.
+    def same_redis_keyspace?(name)
+      target = backend_adapter(name).config
+      return true if target.equal?(self)
+
+      primary_url = server_url_of(redis_config)
+      return true if primary_url && primary_url == server_url_of(target.redis_config)
+
+      now = Utilities.monotonic_seconds
+      cached = @keyspace_probes[name]
+      return cached.first if cached && cached.last > now
+
+      result = probe_keyspace(name, target)
+      @keyspace_probes[name] = [result, now + KEYSPACE_PROBE_TTL]
+      result
+    rescue ArgumentError, ConfigurationError
+      false
+    end
+
+    def probe_keyspace(name, target)
+      token = SecureRandom.hex(16)
+      key = "#{Keyspace::PROBE_PREFIX}#{token}"
+      begin
+        redis_pool.call("SET", key, token, "PX", 10_000)
+      rescue SolidRedis::CommandError => error
+        return unknown_keyspace(name, error)
+      end
+      begin
+        target.redis_pool.call("GET", key) == token
+      rescue SolidRedis::Error => error
+        unknown_keyspace(name, error)
+      ensure
+        begin
+          redis_pool.call("DEL", key)
+        rescue SolidRedis::Error
+          nil
+        end
+      end
+    end
+
+    def unknown_keyspace(name, error)
+      logger.warn(
+        "SolidJobs could not compare the keyspace of Redis backend #{name} with the primary one through a " \
+        "#{Keyspace::PROBE_PREFIX}* key (#{error.class}: #{error.message}); the due jobs of this backend are " \
+        "held, and the comparison is repeated after #{Integer(KEYSPACE_PROBE_TTL)} s",
+      )
+      false
+    end
+
+    def server_url_of(redis)
+      redis.server_url if redis.respond_to?(:server_url)
     end
 
     def normalize_channels(values)

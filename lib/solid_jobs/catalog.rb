@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "set"
 
 module SolidJobs
   class Counters
@@ -32,6 +33,16 @@ module SolidJobs
 
     def discarded
       cardinality(Keyspace::DISCARDED)
+    end
+
+    # Due jobs that the scheduler holds because their channel routes away from
+    # this Redis keyspace (see HeldTasks).
+    def held
+      HeldTasks.new(config: config, limit: nil).count
+    end
+
+    def quarantined
+      Integer(config.redis_pool.call("HLEN", Keyspace::QUARANTINE_RAW))
     end
 
     def nodes
@@ -215,6 +226,204 @@ module SolidJobs
     def locate(*ids)
       wanted = ids.flatten
       select { |task| wanted.include?(task.id) }
+    end
+  end
+
+  # A due job held in PLANNED or RETRIES because its channel routes to a
+  # backend outside this Redis keyspace.
+  class HeldTask < StoredTask
+    attr_reader :channel, :backend
+
+    def initialize(raw, score:, channel:, backend:, config:, owner:)
+      super(raw, score: score, config: config, owner: owner)
+      @channel = channel
+      @backend = backend
+    end
+
+    def source
+      @owner.key
+    end
+
+    def due_at
+      Time.at(score) if score&.finite?
+    end
+
+    # Publishes the job through the current routing, without publish
+    # interceptors, then removes it from its set. If the removal fails after
+    # the publication, the job exists twice, never zero times.
+    def requeue
+      id = Publisher.new(config: @config).republish(envelope)
+      remove
+      id
+    end
+  end
+
+  # The due jobs that the scheduler holds instead of migrating them to another
+  # backend. Computed on read from the current routing.
+  class HeldTasks
+    include Enumerable
+
+    PAGE_SIZE = 1_000
+    DEFAULT_LIMIT = 10_000
+
+    def initialize(config: SolidJobs.config, limit: DEFAULT_LIMIT)
+      @config = config
+      @limit = limit
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+      return unless @config.routed?
+
+      publisher = Publisher.new(config: @config)
+      cutoff = Time.now.to_f
+      found = 0
+      Timer::COLLECTIONS.each do |key|
+        owner = TimedTasks.new(key, config: @config)
+        offset = 0
+        loop do
+          page = Array(
+            @config.redis_pool.call(
+              "ZRANGE", key, "-inf", cutoff, "BYSCORE", "LIMIT", offset, PAGE_SIZE, "WITHSCORES",
+            ),
+          )
+          break if page.empty?
+
+          page.each_slice(2) do |raw, score|
+            envelope, reason = publisher.promotion_candidate(raw)
+            next if reason
+
+            channel = envelope.fetch("channel")
+            next if @config.local_redis_channel?(channel)
+
+            yield HeldTask.new(
+              raw,
+              score: Utilities.redis_score(score),
+              channel: channel,
+              backend: @config.backend_name_for(channel),
+              config: @config,
+              owner: owner,
+            )
+            found += 1
+            return if @limit && found >= @limit
+          end
+          offset += PAGE_SIZE
+        end
+      end
+    end
+
+    def size
+      count
+    end
+  end
+
+  # A member of PLANNED or RETRIES that could not be read as a job, moved
+  # byte for byte out of the scheduler's way.
+  class QuarantinedTask
+    attr_reader :id, :raw, :metadata
+
+    def initialize(id, raw, metadata, config: SolidJobs.config)
+      @id = id
+      @raw = raw
+      @metadata = metadata
+      @config = config
+    end
+
+    def source
+      metadata["source"]
+    end
+
+    def reason
+      metadata["reason"]
+    end
+
+    def job_id
+      metadata["job_id"]
+    end
+
+    def channel
+      metadata["channel"]
+    end
+
+    def task
+      metadata["task"]
+    end
+
+    def quarantined_at
+      value = metadata["quarantined_ms"]
+      Time.at(Float(value) / 1_000) if value
+    end
+
+    def delete
+      QuarantinedTasks.new(config: @config).delete(id)
+    end
+
+    # Publishes a corrected envelope like any new job (publish interceptors
+    # included). The entry is deleted only after the publication returned a
+    # job ID, so a failed or suppressed publication keeps it.
+    def requeue(envelope)
+      published = Publisher.new(config: @config).publish(envelope)
+      delete if published
+      published
+    end
+  end
+
+  class QuarantinedTasks
+    include Enumerable
+
+    SCAN_COUNT = 100
+
+    def initialize(config: SolidJobs.config)
+      @config = config
+    end
+
+    def each
+      return enum_for(:each) unless block_given?
+
+      seen = Set.new
+      cursor = "0"
+      loop do
+        cursor, fields = @config.redis_pool.call(
+          "HSCAN", Keyspace::QUARANTINE_RAW, cursor, "COUNT", SCAN_COUNT,
+        )
+        entries = Array(fields).each_slice(2).select { |id, _raw| seen.add?(id) }
+        unless entries.empty?
+          metadata = Array(@config.redis_pool.call("HMGET", Keyspace::QUARANTINE_META, *entries.map(&:first)))
+          entries.zip(metadata).each do |(id, raw), details|
+            yield QuarantinedTask.new(id, raw, parse_metadata(details), config: @config)
+          end
+        end
+        break if cursor == "0"
+      end
+    end
+
+    def size
+      Integer(@config.redis_pool.call("HLEN", Keyspace::QUARANTINE_RAW))
+    end
+
+    def [](id)
+      raw = @config.redis_pool.call("HGET", Keyspace::QUARANTINE_RAW, id)
+      return unless raw
+
+      details = @config.redis_pool.call("HGET", Keyspace::QUARANTINE_META, id)
+      QuarantinedTask.new(id, raw, parse_metadata(details), config: @config)
+    end
+
+    def delete(id)
+      removed, _details = @config.redis_pool.pipelined do |pipeline|
+        pipeline.call("HDEL", Keyspace::QUARANTINE_RAW, id)
+        pipeline.call("HDEL", Keyspace::QUARANTINE_META, id)
+      end
+      Integer(removed) == 1
+    end
+
+    private
+
+    def parse_metadata(raw)
+      parsed = raw && JSON.parse(raw)
+      parsed.is_a?(Hash) ? parsed : {}
+    rescue JSON::ParserError
+      {}
     end
   end
 

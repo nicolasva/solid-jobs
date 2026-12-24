@@ -6,6 +6,20 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Due planned and retrying jobs are promoted to their channel by one atomic
+  Redis script that reads before it removes. A lost reply, a cut connection or
+  a killed scheduler no longer loses a job, a replayed command no longer
+  pushes it twice, and a malformed entry no longer kills the scheduler
+  (SJ-R-01). A call whose reply is lost, or whose replay gets an error reply,
+  is checked at the next tick, so its events (`job.enqueued` and
+  `job.journaled`, or `job.quarantined`) are still emitted when it ran. If
+  Redis answers that check with an error (for example an ACL that refuses the
+  key), the scheduler logs `outcome unknown` at most once per minute and set,
+  does not check the call again, and keeps promoting the other due jobs. See
+  "Scheduled and retrying tasks" in `docs/reliability.md`.
+- The scheduler runs Recovery and promotion as separate phases: an unexpected
+  error in one no longer stops the other or ends the scheduler loop. Errors
+  are logged at most once per minute per phase and error class.
 - Six integration tests defined inside `ensure` blocks were never run. They
   now run; `test_two_recoverers_atomically_restore_each_job_once` fails until
   Recovery stops re-encoding legacy payloads. A test inventory fails the suite
@@ -15,10 +29,45 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Quarantine for planned and retrying entries that cannot be read as a job:
+  `solid_jobs:quarantine:raw` and `solid_jobs:quarantine:meta`,
+  `SolidJobs::QuarantinedTasks` (`each`, `size`, `[]`, `delete`, and
+  `QuarantinedTask#requeue(envelope)`), `Counters#quarantined`, and the
+  `job.quarantined` event.
+- `SolidJobs::HeldTasks`, `Counters#held` and the `job.promotion_blocked` event
+  for due jobs whose channel routes outside the primary Redis keyspace;
+  `HeldTask#requeue` migrates one explicitly.
+- `IntegrityCheck::Report#quarantined` (new last member). Quarantined job IDs
+  are reported with the state `QUARANTINED`, not as lost.
 - Test runs end with a summary (seed, Ruby, Redis, `SOLID_ENGINE_BIN` and its
   SHA-256, Ractors still running, skipped tests). `SOLID_JOBS_TEST_WATCHDOG`
   ends a blocked test, or a run that leaves Ractors running, with exit status
   124 and a diagnostic.
+
+### Behavior changes
+
+- Publication interceptors are no longer run again when a planned or retrying
+  job becomes due. They run once, when the job is published.
+- A due job whose channel now routes outside the primary Redis keyspace stays
+  in its set (held) instead of being migrated through the other backend. A
+  Redis backend with its own `url:` is the primary keyspace when its
+  `server_url` matches or a probe key written through the primary connection
+  can be read through it.
+- A malformed planned or retrying entry is quarantined instead of stopping the
+  scheduler. `IntegrityCheck::Report#ok?` is false while the quarantine holds
+  entries, as it was for these entries before (`malformed_payloads`).
+- Promotion no longer goes through `Publisher#publish`, so the
+  `SolidJobs.testing!` modes (`:capture`, `:execute`) no longer apply to it.
+  Only a direct `Timer#enqueue_due` call in a Ractor in test mode sees the
+  change (the job now moves to READY in Redis); the scheduler Ractor never ran
+  in test mode.
+- A Redis user restricted by ACL needs access to the new keys
+  `solid_jobs:quarantine:*` and, when a Redis backend has its own `url:`,
+  `solid_jobs:probe:*`. Without the first, malformed entries stay in their set.
+  Without the second, the due jobs of that backend are held and a warning names
+  the keys to allow. The other due jobs are promoted in both cases.
+- A 0.6.0 scheduler can run next to this version, but keeps its own risks
+  until it is upgraded.
 
 ## [0.6.0] - 2026-10-19
 

@@ -42,5 +42,20 @@ module SolidJobs
     def realtime_milliseconds
       ::Process.clock_gettime(::Process::CLOCK_REALTIME, :millisecond)
     end
+
+    def monotonic_seconds
+      ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
+    end
+
+    # A sorted-set score as returned by Redis, where "inf" and "-inf" are valid.
+    def redis_score(value)
+      return Float(value) unless value.is_a?(String)
+
+      case value.downcase
+      when "inf", "+inf" then Float::INFINITY
+      when "-inf" then -Float::INFINITY
+      else Float(value)
+      end
+    end
   end
 end

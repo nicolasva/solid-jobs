@@ -19,6 +19,7 @@ module SolidJobs
       :duplicates,
       :malformed_payloads,
       :states,
+      :quarantined,
       keyword_init: true,
     ) do
       def ok?
@@ -27,7 +28,8 @@ module SolidJobs
           invalid_reservations.empty? &&
           dangling_indexes.empty? &&
           duplicates.empty? &&
-          malformed_payloads.empty?
+          malformed_payloads.empty? &&
+          Array(quarantined).empty?
       end
     end
 
@@ -48,11 +50,13 @@ module SolidJobs
       @states = Hash.new { |hash, job_id| hash[job_id] = [] }
       @malformed_payloads = []
       @invalid_reservations = []
+      @quarantined = []
     end
 
     def call
       read_channels
       read_timed_collections
+      read_quarantine
       claimed = read_claimed
       validate_claim_metadata(claimed)
       @acked.each { |job_id| add_state(job_id, "ACKED", "acknowledged") }
@@ -66,6 +70,7 @@ module SolidJobs
         duplicates: duplicates,
         malformed_payloads: @malformed_payloads,
         states: @states.to_h,
+        quarantined: @quarantined,
       )
     end
 
@@ -85,6 +90,29 @@ module SolidJobs
           add_payload(raw, state, "#{key}[#{index}]")
         end
       end
+    end
+
+    # Quarantined members are reported, and their job IDs count as present.
+    def read_quarantine
+      metadata = hash_entries(Keyspace::QUARANTINE_META)
+      Array(@redis.call("HKEYS", Keyspace::QUARANTINE_RAW)).sort.each do |id|
+        details = parse_quarantine_metadata(metadata[id])
+        job_id = details["job_id"]
+        @quarantined << {
+          quarantine_id: id,
+          job_id: job_id,
+          reason: details["reason"],
+          source: details["source"],
+        }
+        add_state(job_id, "QUARANTINED", "#{Keyspace::QUARANTINE_RAW}[#{id}]") unless job_id.nil?
+      end
+    end
+
+    def parse_quarantine_metadata(raw)
+      parsed = raw && JSON.parse(raw)
+      parsed.is_a?(Hash) ? parsed : {}
+    rescue JSON::ParserError
+      {}
     end
 
     def read_claimed

@@ -131,6 +131,43 @@ module SolidJobs
       barriers
     end
 
+    # The envelope of a stored due job, normalized like a new publication but
+    # without publish interceptors: they ran when the job was first published
+    # (D-05).
+    def promotion_envelope(envelope)
+      normalized = normalize(envelope)
+      normalized.delete("run_at")
+      validate_arguments!(normalized.fetch("arguments"))
+      normalized
+    end
+
+    # Publishes a stored job through the current routing, without publish
+    # interceptors (D-05). Used to release a held due job (HeldTask#requeue).
+    def republish(envelope)
+      normalized = promotion_envelope(envelope)
+      barriers = persist([normalized])
+      emit_persisted([normalized], barriers)
+      normalized.fetch("id")
+    end
+
+    # [envelope, nil] for a member of PLANNED or RETRIES that can be promoted,
+    # or [nil, reason] with a fixed reason code. Parser messages are not
+    # returned because they can quote payload bytes.
+    def promotion_candidate(raw)
+      parsed = JSON.parse(raw)
+      return [nil, "not_an_object"] unless parsed.is_a?(Hash)
+
+      task = parsed["task"]
+      return [nil, "invalid_task"] unless task.is_a?(String) && !task.empty?
+      return [nil, "invalid_arguments"] unless parsed["arguments"].is_a?(Array)
+
+      [promotion_envelope(parsed), nil]
+    rescue JSON::ParserError, EncodingError
+      [nil, "invalid_json"]
+    rescue InvalidJobError
+      [nil, "invalid_envelope"]
+    end
+
     private
 
     def emit_persisted(envelopes, barriers)

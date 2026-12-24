@@ -140,6 +140,10 @@ end
 Publication interceptors receive `SolidJobs::Publisher::Publication`; execution
 interceptors receive `SolidJobs::Executor::Execution`.
 
+Publication interceptors run once, when a task is published. The scheduler
+does not run them again when a planned or retrying task becomes due and moves
+to its channel.
+
 ## Failure handling
 
 Tasks default to 25 failures. A task can customize the delay or final action:
@@ -162,6 +166,36 @@ end
 
 `retry_delay` may return a delay in seconds, `:drop`, or `:archive`. Without an
 override, SolidJobs uses capped exponential backoff with equal jitter.
+
+### Quarantined scheduled tasks
+
+A planned or retrying entry that the scheduler cannot read as a task (invalid
+JSON, not an object, invalid `task` or `arguments`, or an envelope that cannot
+be encoded again) is moved byte for byte to a quarantine instead of being run
+or dropped. The scheduler emits `job.quarantined` and keeps promoting other
+tasks.
+
+```ruby
+quarantine = SolidJobs::QuarantinedTasks.new
+quarantine.size
+quarantine.each do |entry|
+  entry.id      # quarantine ID
+  entry.raw     # exact stored bytes
+  entry.reason  # "invalid_json", "not_an_object", "invalid_task", ...
+  entry.source  # "solid_jobs:planned" or "solid_jobs:retries"
+  entry.job_id  # when it could be read
+end
+
+entry = quarantine["<quarantine id>"]
+entry.requeue(corrected_envelope) # publishes it like a new task, then deletes the entry
+entry.delete
+```
+
+`requeue` runs publication interceptors and deletes the entry only after the
+publication returned a task ID. `SolidJobs::Counters.new.quarantined` counts
+the entries. `SolidJobs::IntegrityCheck` reports them in
+`report.quarantined`, and `report.ok?` stays false while the quarantine is not
+empty.
 
 ## Delivery semantics
 
@@ -255,6 +289,28 @@ old engine. Drain the old queue first (keep a worker on it until empty), then
 switch producers, then workers. To roll back, keep a worker on the SolidEngine
 channel until `stats` shows it is empty. Jobs must be idempotent in both
 directions.
+
+Planned and retrying jobs stored in Redis are not migrated either. When one
+becomes due and its channel now routes outside the primary Redis keyspace,
+the scheduler leaves it in its set (it is *held*), emits
+`job.promotion_blocked` at most once per job per minute, logs a warning at
+most once per minute, and keeps promoting the other due jobs. A Redis backend
+with its own `url:` counts as the primary keyspace when its `server_url` is
+the same, or when a short-lived probe key written through the primary
+connection can be read through it; the result is cached for 30 seconds.
+
+```ruby
+held = SolidJobs::HeldTasks.new          # `limit:` defaults to 10_000; nil lists all
+held.each { |task| [task.id, task.channel, task.backend, task.due_at] }
+SolidJobs::Counters.new.held
+
+held.first.requeue  # explicit migration through the current routing
+```
+
+Restoring the previous routing lets the scheduler promote held jobs again.
+`HeldTask#requeue` publishes the job through the current routing without
+publication interceptors, then removes it from its set: if the removal fails,
+the job exists twice, never zero times.
 
 ### Execution mode (independent of the backend)
 
@@ -385,7 +441,11 @@ SolidJobs emits the v1 lifecycle events `job.enqueued`, `job.journaled`,
 `job.retry_scheduled`, `job.dead`, `job.acknowledged`, and `job.recovered`.
 Ready jobs are not reservable until `job.enqueued` and `job.journaled` have
 been emitted; an expiring Redis publication barrier preserves this order
-without stranding work if a publisher exits.
+without stranding work if a publisher exits or cannot confirm the publication.
+The scheduler also emits `job.quarantined` (`quarantine_id`, `reason`,
+`source`) and, for held due jobs, `job.promotion_blocked` (`backend`, `source`,
+`due_at`). Both carry the usual `job_id`, `queue` and `job_class` when they can
+be read.
 They carry correlation identifiers and structured errors, but never task
 arguments, business payloads, secrets, or textual logs. `node_id` is shared by
 all Ractors in a conductor; `ractor_id` and `worker_id` are integer processor
