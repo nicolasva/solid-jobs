@@ -50,8 +50,9 @@ class CliProcess
     self
   end
 
-  # Readiness of exe/solid-jobs: its heartbeat registered a node whose
-  # identity carries this process id.
+  # The node that exe/solid-jobs has registered: its identity carries this
+  # process id. It appears while the server still starts, before a signal
+  # handler is installed.
   def node_identity(redis_pool)
     prefix = "#{Socket.gethostname}:#{@pid}:"
     Array(redis_pool.call("SMEMBERS", SolidJobs::Keyspace::NODES)).find { |identity| identity.start_with?(prefix) }

@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- A server no longer runs a job twice just after its start. Its node has a beat
+  before an Engine can claim a job, and its scheduler never takes back the jobs
+  of its own node (SJ-R-04). A start that is aborted removes its node.
 - Due planned and retrying jobs are promoted to their channel by one atomic
   Redis script that reads before it removes. A lost reply, a cut connection or
   a killed scheduler no longer loses a job, a replayed command no longer
@@ -59,6 +62,8 @@ All notable changes to this project will be documented in this file.
 
 ### Behavior changes
 
+- A server that cannot write its first beat does not start. Its node appears in
+  `solid_jobs:nodes` shortly before the start is complete.
 - Publication interceptors are no longer run again when a planned or retrying
   job becomes due. They run once, when the job is published.
 - A due job whose channel now routes outside the primary Redis keyspace stays

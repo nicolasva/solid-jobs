@@ -51,9 +51,19 @@ module SolidJobs
               started_at: settings.fetch(:started_at),
               concurrency: settings.fetch(:concurrency),
             )
-            local_config.redis_pool.call("PING")
+            # Written before any Engine is released: a job claimed by a node
+            # without a beat looks abandoned, and Recovery would take it back
+            # while it runs.
+            heartbeat.beat(silent: true)
           end
-          next :aborted unless started
+          unless started
+            begin
+              heartbeat.cleanup
+            rescue SolidRedis::Error => error
+              local_config.logger.warn("Redis heartbeat cleanup failed: #{error.class}: #{error.message}")
+            end
+            next :aborted
+          end
           messages = ::Queue.new
           listener = Thread.new do
             loop do

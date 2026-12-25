@@ -199,6 +199,13 @@ Boot failure is terminal. Already-ready components receive `:abort`, close
 their local resources, and never enter their claim loops. Cleanup is
 idempotent.
 
+The heartbeat writes the first beat of the node before it reports `READY`.
+Recovery takes back the tasks of a node without a beat, so no Engine may claim
+one earlier. A server that cannot write this beat does not start, and a start
+that is aborted removes its node. The scheduler of a running server never takes
+back the tasks of its own node, even if its last beat has expired (a suspended
+process, a long outage of Redis).
+
 ## Ruby 3.4 Ractor caveat
 
 Ruby 3.4's Ractor scheduler can deadlock the VM when a GC-triggered scheduler

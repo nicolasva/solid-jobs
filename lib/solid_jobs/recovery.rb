@@ -28,12 +28,14 @@ module SolidJobs
       end
     LUA
 
+    # Takes back the jobs claimed by nodes that are gone. +except+ names a node
+    # that the caller knows to be alive, whatever its last beat says.
     def call
       recovered = 0
       scan_keys.each do |key|
         node_key = key.split(":claimed:", 2).first
         identity = node_key.delete_prefix("#{Keyspace::PREFIX}:node:")
-        next if alive?(identity)
+        next if identity == @except || alive?(identity)
 
         while (restored = @config.redis_pool.call(
           "EVAL", RESTORE_ONE, 1, key,

@@ -93,7 +93,7 @@ module SolidJobs
     def run(stop:)
       until stop.call
         @connection_warned = false
-        guarded(:recovery) { Recovery.call(config: @config) }
+        guarded(:recovery) { Recovery.call(config: @config, except: @config.identity) }
         guarded(:promotion) { enqueue_due }
         interruptible_sleep(randomized_interval, stop)
       end

@@ -16,6 +16,7 @@ class RedisFaultProxy
     @drop_command = nil
     @delay_command = nil
     @delay_seconds = nil
+    @late_request = nil
     @answer = nil
   end
 
@@ -55,6 +56,17 @@ class RedisFaultProxy
   # True until a request has matched the armed drop.
   def drop_pending?
     @mutex.synchronize { !@drop_command.nil? }
+  end
+
+  # The next request that contains the exact bulk argument +value+ reaches
+  # Redis only after +seconds+. The other connections are not slowed down.
+  def delay_next_request_for_argument!(value, seconds)
+    @mutex.synchronize { @late_request = [value.to_s, Float(seconds)] }
+  end
+
+  # True until a request has matched the armed delay.
+  def late_request_pending?
+    @mutex.synchronize { !@late_request.nil? }
   end
 
   # The proxy answers the next connection itself, as Redis does while
@@ -165,13 +177,29 @@ class RedisFaultProxy
           end
         end
       end
+      delay = take_late_request(buffer)
       buffer = buffer.byteslice(-128, 128) || buffer
+      sleep(delay) if delay
       upstream.write(chunk)
     end
   rescue EOFError, IOError, SystemCallError
     nil
   ensure
     upstream.close_write rescue nil
+  end
+
+  def take_late_request(buffer)
+    @mutex.synchronize do
+      value, seconds = @late_request
+      next unless value && argument?(buffer, value)
+
+      @late_request = nil
+      seconds
+    end
+  end
+
+  def argument?(buffer, value)
+    buffer.include?("\r\n$#{value.bytesize}\r\n#{value}\r\n")
   end
 
   def forward_responses(upstream, client, state)

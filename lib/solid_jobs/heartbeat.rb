@@ -16,7 +16,9 @@ module SolidJobs
       @observations = observations
     end
 
-    def beat(quiet: false, work: {}, processed: 0, failed: 0, redis: {}, phase: nil)
+    # A starting server writes a +silent+ beat, without observations: the
+    # instrumenter can be slow and must not delay the start.
+    def beat(quiet: false, work: {}, processed: 0, failed: 0, redis: {}, phase: nil, silent: false)
       now = Time.now.to_f
       info = {
         "hostname" => Socket.gethostname,
@@ -49,7 +51,7 @@ module SolidJobs
           pipeline.call("EXPIRE", work_key, TTL)
         end
       ensure
-        observe(quiet: quiet, work: work, redis: redis, phase: phase, observed_at: now)
+        observe(quiet: quiet, work: work, redis: redis, phase: phase, observed_at: now) unless silent
       end
       now
     end
