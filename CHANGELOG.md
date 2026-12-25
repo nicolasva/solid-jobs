@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Security
+
+- Require `solid-redis` 1.0.14, which fixes a security defect. See its
+  changelog, and upgrade both gems together.
+
 ### Fixed
 
 - Due planned and retrying jobs are promoted to their channel by one atomic
