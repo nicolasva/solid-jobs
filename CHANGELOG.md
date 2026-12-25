@@ -44,6 +44,14 @@ All notable changes to this project will be documented in this file.
   ends a blocked test, or a run that leaves Ractors running, with exit status
   124 and a diagnostic.
 
+### Changed
+
+- `rake benchmark:hot_path` and `rake benchmark:cpu_scaling` start a Redis of
+  their own for each run. They no longer use `REDIS_URL` nor a server on the
+  default port, and no longer run `FLUSHDB`.
+- The gem only contains `docs/reliability.md` from `docs/`, instead of every
+  Markdown file.
+
 ### Behavior changes
 
 - Publication interceptors are no longer run again when a planned or retrying

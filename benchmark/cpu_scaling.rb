@@ -26,7 +26,6 @@ class CpuScalingComparison
   end
 
   def run
-    @redis = CpuScalingRedis.new.start if (@modes & %w[protocol direct]).any?
     results = @modes.flat_map do |mode|
       @concurrency.map do |concurrency|
         runs = Array.new(@repetitions) do |repetition|
@@ -37,18 +36,23 @@ class CpuScalingComparison
       end
     end
     puts render(results)
-  ensure
-    @redis&.close
   end
 
   private
 
+  # A new Redis for each process: there is never anything to erase.
   def execute(mode, concurrency)
+    return measure(mode, concurrency) unless %w[protocol direct].include?(mode)
+
+    BenchmarkRedis.open { |url| measure(mode, concurrency, "CPU_SCALING_REDIS_URL" => url) }
+  end
+
+  def measure(mode, concurrency, options = {})
     env = {
       "CPU_SCALING_MODE" => mode,
       "CPU_SCALING_CONCURRENCY" => concurrency.to_s,
+      **options,
     }
-    env["CPU_SCALING_REDIS_URL"] = @redis.url if @redis
     %w[
       CPU_SCALING_JOBS CPU_SCALING_ITERATIONS CPU_SCALING_SAMPLE_EVERY
     ].each do |name|

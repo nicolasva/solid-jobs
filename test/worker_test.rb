@@ -25,7 +25,7 @@ end
 class WorkerTest < Minitest::Test
   def setup
     super
-    @redis_config = SolidRedis::Config.new(url: "redis://127.0.0.1:6379/0")
+    @redis_config = SolidRedis::Config.new(url: ENV.fetch("REDIS_URL"))
     @payload = Ractor.make_shareable(
       {
         "task" => "ProcessPayloadJob",

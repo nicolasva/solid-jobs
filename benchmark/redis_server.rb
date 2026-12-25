@@ -4,11 +4,21 @@ require "fileutils"
 require "socket"
 require "tmpdir"
 
-class CpuScalingRedis
+# A Redis that exists for one benchmark run: empty, on a free port, gone at the
+# end. A benchmark uses no other server, so that it can neither read nor erase
+# what an application or a developer keeps in Redis.
+class BenchmarkRedis
   attr_reader :url
 
+  def self.open
+    server = new.start
+    yield server.url
+  ensure
+    server&.close
+  end
+
   def start
-    @directory = Dir.mktmpdir("solid-jobs-cpu-scaling-")
+    @directory = Dir.mktmpdir("solid-jobs-benchmark-")
     socket = TCPServer.new("127.0.0.1", 0)
     port = socket.local_address.ip_port
     socket.close

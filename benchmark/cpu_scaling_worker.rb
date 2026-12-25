@@ -45,7 +45,9 @@ if %w[protocol direct].include?(MODE)
     redis: SolidRedis::Config.new(url: REDIS_URL, timeout: 1),
     concurrency: 1,
   )
-  seed_config.redis_pool.call("FLUSHDB")
+  # Started by cpu_scaling.rb with a Redis of its own. Any other one is refused.
+  raise "CPU_SCALING_REDIS_URL must be an empty, disposable Redis" unless seed_config.redis_pool.call("DBSIZE").zero?
+
   now = (Time.now.to_f * 1_000).to_i
   (0...JOBS).each_slice(1_000) do |indices|
     payloads = indices.map do |index|

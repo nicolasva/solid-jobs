@@ -5,6 +5,7 @@ $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
 require "json"
 require "securerandom"
 require "solid_jobs"
+require_relative "redis_server"
 
 class SolidJobsHotPathTask
   include SolidJobs::Task
@@ -48,13 +49,10 @@ class SolidJobsHotPathProfile
     ack
   ].freeze
 
-  def initialize
+  def initialize(redis_url)
     @jobs = Integer(ENV.fetch("HOT_PATH_JOBS", "10000"))
     @warmup = Integer(ENV.fetch("HOT_PATH_WARMUP", "500"))
-    redis = SolidRedis::Config.new(
-      url: ENV.fetch("REDIS_URL", "redis://127.0.0.1:6379/0"),
-      timeout: 1,
-    )
+    redis = SolidRedis::Config.new(url: redis_url, timeout: 1)
     @config = SolidJobs::Blueprint.new(redis: redis, concurrency: 1)
     @identity = "hot-path:#{Process.pid}:#{SecureRandom.hex(6)}"
     @claims = SolidJobs::Claim.new(@config, identity: @identity, processor_id: 0)
@@ -67,7 +65,6 @@ class SolidJobsHotPathProfile
   end
 
   def run
-    redis.call("FLUSHDB")
     seed(@warmup + @jobs)
     @warmup.times { execute_once }
     GC.start
@@ -188,4 +185,4 @@ class SolidJobsHotPathProfile
   end
 end
 
-SolidJobsHotPathProfile.new.run
+BenchmarkRedis.open { |url| SolidJobsHotPathProfile.new(url).run }

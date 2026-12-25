@@ -7,6 +7,10 @@ require_relative "support/run_summary"
 
 SolidJobsTestWatchdog.install
 
+# A test that forgets to name its Redis must fail, not use the one of the
+# developer. Nothing listens on port 1.
+ENV["REDIS_URL"] = "redis://127.0.0.1:1/0"
+
 class Minitest::Test
   def setup
     SolidJobs.reset!

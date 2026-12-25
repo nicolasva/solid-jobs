@@ -13,7 +13,9 @@ Gem::Specification.new do |spec|
   spec.license = "LGPL-3.0-or-later"
   spec.required_ruby_version = ">= 3.2"
 
-  spec.files = Dir["exe/*", "lib/**/*.rb", "docs/**/*.md", "README.md", "CHANGELOG.md", "LICENSE.txt"]
+  # Named one by one: docs/ also holds audits and specifications, which must not
+  # be published with the gem.
+  spec.files = Dir["exe/*", "lib/**/*.rb", "docs/reliability.md", "README.md", "CHANGELOG.md", "LICENSE.txt"]
   spec.bindir = "exe"
   spec.executables = ["solid-jobs"]
   spec.require_paths = ["lib"]
