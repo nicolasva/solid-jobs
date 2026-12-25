@@ -75,6 +75,7 @@ module SolidJobs
         @mutex = Mutex.new
         @socket = nil
         @request_id = 0
+        @awaiting = false
       end
 
       def ping
@@ -174,10 +175,7 @@ module SolidJobs
       end
 
       def close
-        @mutex.synchronize do
-          @socket&.close
-          @socket = nil
-        end
+        @mutex.synchronize { disconnect }
       end
 
       def channel_id(name)
@@ -216,23 +214,42 @@ module SolidJobs
         [string.bytesize].pack("L<") + string
       end
 
+      # A connection is only used again if its last request got a complete
+      # reply. Whatever ends a call halfway (a timeout of the caller,
+      # Thread#raise, Thread#kill, a reply that cannot be read), the reply may
+      # still come, and the next request would read it. @awaiting stays true
+      # even if the ensure is interrupted as well.
       def call(type, body = "".b, read_timeout: @timeout)
         @mutex.synchronize do
           attempts = 0
           begin
+            disconnect if @awaiting
             socket = (@socket ||= connect)
             @request_id += 1
+            @awaiting = true
             write_frame(socket, type, @request_id, body.b)
-            read_response(socket, type, @request_id, read_timeout)
+            reply = read_response(socket, type, @request_id, read_timeout)
+            @awaiting = false
+            reply
+          rescue Error
+            @awaiting = false # an error reply is complete
+            raise
           rescue Errno::EPIPE, Errno::ECONNRESET, EOFError, IOError
-            @socket&.close
-            @socket = nil
+            disconnect
             attempts += 1
             # Only idempotent reads are replayed after a lost connection.
             retry if attempts < 2 && [PING, GET_JOB, GET_QUEUE_STATS].include?(type)
             raise
+          ensure
+            disconnect if @awaiting
           end
         end
+      end
+
+      def disconnect
+        @socket&.close
+        @socket = nil
+        @awaiting = false
       end
 
       def connect
@@ -272,11 +289,8 @@ module SolidJobs
       def read_exact(socket, count, timeout)
         data = "".b
         while data.bytesize < count
-          unless socket.wait_readable(timeout)
-            @socket&.close
-            @socket = nil
-            raise ProtocolError, "read timeout"
-          end
+          raise ProtocolError, "read timeout" unless socket.wait_readable(timeout)
+
           chunk = socket.read_nonblock(count - data.bytesize, exception: false)
           raise EOFError if chunk.nil?
           data << chunk unless chunk == :wait_readable

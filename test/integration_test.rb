@@ -553,7 +553,9 @@ class IntegrationTest < Minitest::Test
     end
   end
 
-  def test_connection_lost_before_ack_replays_reserved_job
+  # The Engine waits for Redis and settles the job that it has run. Up to
+  # 0.6.0, it ran the job a second time.
+  def test_connection_lost_before_ack_settles_the_job_without_running_it_again
     proxy = RedisFaultProxy.new(@redis_config.server_url).start
     proxy_redis = SolidRedis::Config.new(
       url: proxy.url,
@@ -568,12 +570,13 @@ class IntegrationTest < Minitest::Test
     wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-window") == "1" }
     proxy.cut!
     sleep 0.4
+    assert_equal 1, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
     proxy.restore!
-    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:ack-effect") == "2" }
+    wait_until(5) { scan_keys("solid_jobs:node:*:claimed:*").empty? }
     server.stop
 
-    assert_equal "2", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
-    assert_equal 0, scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }
+    assert_equal "1", @config.redis_pool.call("GET", "solid-jobs:ack-effect")
+    assert_equal 0, @config.redis_pool.call("LLEN", "solid_jobs:channel:default")
   ensure
     server&.stop if server&.running?
     proxy_config&.close

@@ -165,7 +165,8 @@ end
 ```
 
 `retry_delay` may return a delay in seconds, `:drop`, or `:archive`. Without an
-override, SolidJobs uses capped exponential backoff with equal jitter.
+override, or if the delay is not finite, SolidJobs uses capped exponential
+backoff with equal jitter.
 
 ### Quarantined scheduled tasks
 
@@ -201,8 +202,10 @@ empty.
 
 SolidJobs provides **at-least-once** delivery. An executor atomically claims a
 task before execution and completes the claim only after `execute_task` returns.
-Graceful shutdown requeues unfinished tasks. Claims owned by a crashed node are
-recovered into their original channels.
+If Redis is away at that moment, the executor completes the claim once Redis is
+back, without running the task again. Graceful shutdown requeues unfinished
+tasks. Claims owned by a crashed node are recovered into their original
+channels.
 
 A process can still crash after an application side effect and before claim
 completion. The recovered task then runs again. Tasks must be idempotent or use
@@ -434,7 +437,7 @@ no-op. Any configured instrumenter must respond to `instrument(name, payload)`
 and be Ractor-shareable before a conductor starts. Ordinary instrumentation
 failures are logged when possible and never change publication, execution,
 retry, acknowledgement, recovery, or shutdown behavior. Process-control
-interruptions still propagate so shutdown can requeue in-flight work.
+interruptions still propagate, so shutdown can end a slow instrumenter.
 
 SolidJobs emits the v1 lifecycle events `job.enqueued`, `job.journaled`,
 `job.reserved`, `job.started`, `job.completed`, `job.failed`,

@@ -175,17 +175,22 @@ module SolidJobs
     def remove
       case @owner
       when TimedTasks
-        @config.redis_pool.call("ZREM", @owner.key, @raw)
+        Utilities.idempotent_call(@config.redis_pool, "ZREM", @owner.key, @raw)
       when Channel
+        # Not safe to repeat: a list can hold the same bytes twice.
         @config.redis_pool.call("LREM", @owner.storage_key, 1, @raw)
       else
         false
       end
     end
 
+    # Publishes the job, then removes it from where it is stored. A failure
+    # in between leaves the job twice, never zero times. It stays if a publish
+    # interceptor suppresses its publication.
     def requeue
-      remove
-      Publisher.new(config: @config).publish(envelope)
+      id = Publisher.new(config: @config).publish(envelope)
+      remove if id
+      id
     end
 
     private
@@ -411,8 +416,8 @@ module SolidJobs
 
     def delete(id)
       removed, _details = @config.redis_pool.pipelined do |pipeline|
-        pipeline.call("HDEL", Keyspace::QUARANTINE_RAW, id)
-        pipeline.call("HDEL", Keyspace::QUARANTINE_META, id)
+        Utilities.idempotent_call(pipeline, "HDEL", Keyspace::QUARANTINE_RAW, id)
+        Utilities.idempotent_call(pipeline, "HDEL", Keyspace::QUARANTINE_META, id)
       end
       Integer(removed) == 1
     end

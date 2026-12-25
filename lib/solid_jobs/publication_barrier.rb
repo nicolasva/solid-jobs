@@ -31,7 +31,8 @@ module SolidJobs
       entries = Array(entries)
       return 0 if entries.empty?
 
-      redis_pool.call(
+      Utilities.idempotent_call(
+        redis_pool,
         "EVAL", RELEASE, entries.size,
         *entries.map(&:key),
         *entries.map(&:owner),

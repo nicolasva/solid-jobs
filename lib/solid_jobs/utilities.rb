@@ -47,6 +47,13 @@ module SolidJobs
       ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
     end
 
+    # Sends a write that is safe to repeat: running it twice changes nothing
+    # more. Declared as such, it is sent again after a lost reply instead of
+    # raising. SolidRedis 1.0 sends every command again and has no such call.
+    def idempotent_call(redis, *command)
+      redis.respond_to?(:idempotent_call) ? redis.idempotent_call(*command) : redis.call(*command)
+    end
+
     # A sorted-set score as returned by Redis, where "inf" and "-inf" are valid.
     def redis_score(value)
       return Float(value) unless value.is_a?(String)

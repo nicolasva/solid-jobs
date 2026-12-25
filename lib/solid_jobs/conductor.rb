@@ -124,7 +124,7 @@ module SolidJobs
                   redis: redis,
                 )
                 processed = failed = 0
-              rescue SolidRedis::ConnectionError => error
+              rescue SolidRedis::Error => error
                 local_config.logger.warn("Redis heartbeat failed, retrying: #{error.class}: #{error.message}")
               end
               next_beat = now + SolidJobs::Heartbeat::INTERVAL
@@ -142,7 +142,7 @@ module SolidJobs
               phase: :stopped,
             )
             heartbeat.cleanup
-          rescue SolidRedis::ConnectionError => error
+          rescue SolidRedis::Error => error
             local_config.logger.warn("Redis heartbeat cleanup failed: #{error.class}: #{error.message}")
           end
           listener.join

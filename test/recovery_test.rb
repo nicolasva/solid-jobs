@@ -22,7 +22,8 @@ end
 # SJ-R-04: Recovery takes back the jobs of a node without a beat. So a server
 # must have a beat before one of its Engines can claim a job, and must keep it
 # until it stops. IDs R04c and R04f refer to
-# docs/specs/solidjobs-0.6.1/IMPLEMENTATION-PLAN.md.
+# docs/specs/solidjobs-0.6.1/IMPLEMENTATION-PLAN.md, J6 to
+# docs/specs/solidredis-remediation/RETRY-SEMANTICS.md.
 class RecoveryTest < Minitest::Test
   # Another Redis user for the server under test, whose ACL refuses one command.
   SERVER_USER = {username: "server", password: "secret"}.freeze
@@ -148,7 +149,50 @@ class RecoveryTest < Minitest::Test
     assert_equal 1, observations("process.observed")
   end
 
+  # J6: such a reply (LOADING after a restart of Redis, for example) must not
+  # end the heartbeat of a server that goes on running jobs.
+  def test_the_heartbeat_survives_an_error_reply_of_redis
+    config = other(restricted("+hlen"))
+    with_beat_interval(0.1) do
+      @server = SolidJobs::Conductor.new(config: config).start
+      wait_until(5) { beat(config).positive? }
+      change_acl("-hlen")
+      sleep 0.4
+      last = beat(config)
+      sleep 0.4
+      assert_equal last, beat(config), "Redis did not refuse the beat"
+      change_acl("+hlen")
+
+      wait_until(5) { beat(config) > last }
+      assert_equal [{processed: 0, failed: 0}], @server.stop
+    end
+  end
+
+  def test_a_stop_succeeds_although_redis_refuses_to_remove_the_node
+    @server = SolidJobs::Conductor.new(config: other(restricted("-srem"))).start
+
+    assert_equal [{processed: 0, failed: 0}], @server.stop
+  end
+
   private
+
+  # The heartbeat reads this constant each time, in its Ractor.
+  def with_beat_interval(seconds)
+    interval = SolidJobs::Heartbeat::INTERVAL
+    replace_beat_interval(seconds)
+    yield
+  ensure
+    replace_beat_interval(interval)
+  end
+
+  def replace_beat_interval(seconds)
+    SolidJobs::Heartbeat.send(:remove_const, :INTERVAL)
+    SolidJobs::Heartbeat.const_set(:INTERVAL, seconds)
+  end
+
+  def beat(config)
+    Float(redis("HGET", SolidJobs::Keyspace.node(config.identity), "beat") || 0)
+  end
 
   def observations(name)
     redis("LRANGE", RedisTelemetryInstrumenter::KEY, 0, -1).count { |raw| JSON.parse(raw).fetch("name") == name }

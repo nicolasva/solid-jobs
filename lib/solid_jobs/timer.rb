@@ -399,12 +399,14 @@ module SolidJobs
       nil
     end
 
+    # PROMOTE and QUARANTINE recognise their own token, so they are safe to
+    # repeat.
     def evaluate(sha, script, keys, arguments)
-      @config.redis_pool.call("EVALSHA", sha, keys.size, *keys, *arguments)
+      Utilities.idempotent_call(@config.redis_pool, "EVALSHA", sha, keys.size, *keys, *arguments)
     rescue SolidRedis::CommandError => error
       raise unless error.message.include?("NOSCRIPT")
 
-      @config.redis_pool.call("EVAL", script, keys.size, *keys, *arguments)
+      Utilities.idempotent_call(@config.redis_pool, "EVAL", script, keys.size, *keys, *arguments)
     end
 
     def log_limited(key, level, message)

@@ -17,6 +17,7 @@ class RedisFaultProxy
     @delay_command = nil
     @delay_seconds = nil
     @late_request = nil
+    @lost_request = nil
     @answer = nil
   end
 
@@ -67,6 +68,18 @@ class RedisFaultProxy
   # True until a request has matched the armed delay.
   def late_request_pending?
     @mutex.synchronize { !@late_request.nil? }
+  end
+
+  # The next request that contains the exact bulk argument +value+ never
+  # reaches Redis: its connection is closed instead. For the client, this looks
+  # exactly like a lost reply.
+  def lose_next_request_for_argument!(value)
+    @mutex.synchronize { @lost_request = value.to_s }
+  end
+
+  # True until a request has been lost.
+  def lost_request_pending?
+    @mutex.synchronize { !@lost_request.nil? }
   end
 
   # The proxy answers the next connection itself, as Redis does while
@@ -177,6 +190,10 @@ class RedisFaultProxy
           end
         end
       end
+      if lose_request?(buffer)
+        client.close
+        break
+      end
       delay = take_late_request(buffer)
       buffer = buffer.byteslice(-128, 128) || buffer
       sleep(delay) if delay
@@ -195,6 +212,15 @@ class RedisFaultProxy
 
       @late_request = nil
       seconds
+    end
+  end
+
+  def lose_request?(buffer)
+    @mutex.synchronize do
+      next false unless @lost_request && argument?(buffer, @lost_request)
+
+      @lost_request = nil
+      true
     end
   end
 

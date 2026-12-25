@@ -26,7 +26,11 @@ module SolidJobs
         return archive(payload, now.to_f) if decision == :archive
 
         next_attempt = now.to_f + (decision || retry_delay(failure_count))
-        @config.redis_pool.call("ZADD", Keyspace::RETRIES, next_attempt, JSON.generate(payload))
+        write do
+          Utilities.idempotent_call(
+            @config.redis_pool, "ZADD", Keyspace::RETRIES, next_attempt, JSON.generate(payload),
+          )
+        end
         Instrumentation.emit(
           @config,
           :retry_scheduled,
@@ -46,6 +50,13 @@ module SolidJobs
     end
 
     private
+
+    # The Engine passes +settle+ to repeat the write until Redis has confirmed
+    # it. The write is the same each time, so the job is stored once, and the
+    # callbacks of the task are not called again.
+    def write(&block)
+      @settle ? @settle.call(&block) : yield
+    end
 
     def telemetry_attributes
       @telemetry_attributes || {}
@@ -74,8 +85,12 @@ module SolidJobs
       return unless task.respond_to?(:retry_delay_callback)
 
       value = task.retry_delay_callback(failure_count, @error, payload)
-      return value if value.is_a?(Numeric) || %i[drop archive].include?(value)
+      return value if %i[drop archive].include?(value)
+      return unless value.is_a?(Numeric)
+      return value if value.real? && value.finite?
 
+      # Redis refuses NaN, and an infinite delay never ends.
+      @config.logger.warn("SolidJobs: #{payload.fetch("task")} returned the retry delay #{value}; the default delay is used")
       nil
     end
 
@@ -93,20 +108,24 @@ module SolidJobs
     end
 
     def archive(payload, timestamp)
-      result = @config.redis_pool.pipelined do |pipeline|
-        pipeline.call("ZADD", Keyspace::DISCARDED, timestamp, JSON.generate(payload))
-        pipeline.call(
-          "ZREMRANGEBYSCORE",
-          Keyspace::DISCARDED,
-          "-inf",
-          timestamp - @config.discarded_retention,
-        )
-        pipeline.call(
-          "ZREMRANGEBYRANK",
-          Keyspace::DISCARDED,
-          0,
-          -(@config.discarded_limit + 1),
-        )
+      result = write do
+        @config.redis_pool.pipelined do |pipeline|
+          Utilities.idempotent_call(pipeline, "ZADD", Keyspace::DISCARDED, timestamp, JSON.generate(payload))
+          Utilities.idempotent_call(
+            pipeline,
+            "ZREMRANGEBYSCORE",
+            Keyspace::DISCARDED,
+            "-inf",
+            timestamp - @config.discarded_retention,
+          )
+          Utilities.idempotent_call(
+            pipeline,
+            "ZREMRANGEBYRANK",
+            Keyspace::DISCARDED,
+            0,
+            -(@config.discarded_limit + 1),
+          )
+        end
       end
       emit_dead(payload)
       result

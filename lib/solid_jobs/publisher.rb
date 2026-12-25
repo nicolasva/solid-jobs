@@ -121,13 +121,16 @@ module SolidJobs
 
       planned, ready = envelopes.partition { |envelope| envelope["run_at"] }
       barriers = []
-      @config.redis_pool.pipelined do |pipeline|
+      expected = []
+      replies = @config.redis_pool.pipelined do |pipeline|
         planned.each do |envelope|
           score = envelope.delete("run_at")
           pipeline.call("ZADD", Keyspace::PLANNED, score, JSON.generate(envelope))
+          expected << Integer
         end
-        barriers = persist_ready(pipeline, ready)
+        barriers = persist_ready(pipeline, ready, expected)
       end
+      confirm_replies!(replies, expected)
       barriers
     end
 
@@ -201,10 +204,21 @@ module SolidJobs
       @config.publish_interceptors.call(context) { envelope }
     end
 
-    def persist_ready(pipeline, envelopes)
+    # A publication is only acknowledged by replies that fit its commands. Any
+    # other one would belong to another request, and says nothing about this
+    # one. The replies are not quoted: they may be the data of someone else.
+    def confirm_replies!(replies, expected)
+      return if replies.size == expected.size && expected.zip(replies).all? { |pattern, reply| pattern === reply }
+
+      raise SolidRedis::ProtocolError, "Redis did not confirm the publication: its replies do not fit the commands"
+    end
+
+    # +expected+ receives what each reply has to match.
+    def persist_ready(pipeline, envelopes, expected)
       barriers = []
       envelopes.group_by { |envelope| envelope.fetch("channel") }.each do |channel, group|
         pipeline.call("SADD", Keyspace::CHANNELS, channel)
+        expected << Integer
         queued_ms = Utilities.realtime_milliseconds
         encoded = group.map do |envelope|
           envelope["queued_ms"] = queued_ms
@@ -216,16 +230,20 @@ module SolidJobs
             publication: envelope.fetch(PublicationBarrier::FIELD),
           )
           PublicationBarrier.mark(pipeline, barrier)
+          expected << "OK"
           barriers << barrier
         end
         pipeline.call("LPUSH", Keyspace.channel(channel), *encoded)
+        expected << (encoded.size..)
       end
       barriers
     end
 
+    # The jobs are published by then: an error would make the caller publish
+    # them again.
     def release_publications(barriers)
       PublicationBarrier.release(@config.redis_pool, barriers)
-    rescue SolidRedis::ConnectionError, SolidRedis::CommandError => error
+    rescue SolidRedis::Error => error
       @config.logger.warn(
         "SolidJobs publication barrier release failed; waiting for expiry: #{error.class}: #{error.message}",
       )

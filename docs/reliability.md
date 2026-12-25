@@ -49,7 +49,8 @@ age alone, so a legitimate long-running task is not stolen.
 - Before claim: the task remains in `solid_jobs:channel:<name>`.
 - After claim or during `execute_task`: the task remains claimed.
 - After the application effect but before completion: recovery replays it.
-- Redis unavailable during completion: the task remains claimed and is replayed.
+- Redis unavailable, or refusing the write, once the task has run: see "Settling
+  a task" below.
 - Graceful shutdown: the active task may finish within the configured timeout;
   otherwise it is interrupted and requeued.
 - `SIGKILL`: recovery relies exclusively on Redis state.
@@ -64,14 +65,49 @@ Known gaps of the current development version, reproduced by the 0.6.1 audit
   Recovery (C02, R04a);
 - a replayed reservation can leave a task in a live node's claimed list,
   where nothing recovers it (RR1);
-- a manual catalog `requeue` interrupted between its removal and its
-  publication loses the task (R03b);
+- a catalog `requeue` of a task that has moved meanwhile, or whose publication
+  gets no reply, can leave the task twice (R03a);
 - Recovery can erase a reservation made by a node it wrongly judged dead
   (R04d);
-- a retry delay or final-failure callback that fails can stop the Engine
-  while its claim is kept (R02a, R02c);
+- a `retry_delay` or final-failure callback that raises, or an error message
+  that is not valid UTF-8, stops the Engine while its claim is kept (R02c,
+  N-10);
+- when the output of the server is a file or a pipe, the log lines of the
+  Engines, the scheduler and the heartbeat stay in memory until the process
+  ends, so a warning can come late, or never after a `SIGKILL` (N-11);
+- a marker that no publisher removes delays every task of its channel, not only
+  its own, until it expires (N-12);
 - a channel routed to a named Redis backend with its own `url:` receives
   tasks that no Engine consumes (B01).
+
+## Settling a task
+
+Once a task has run, one or two writes settle it: the retry or the discarded
+task if it failed, then the completion. A paused Engine gives its task back
+with a requeue.
+
+- **Redis is away, or refuses the write** (`LOADING`, `READONLY`, `NOREPLICAS`,
+  a missing ACL permission): the Engine repeats the same write every 0.1 s until
+  Redis confirms it. The task does not run again meanwhile, and the Engine takes
+  no other one. It logs `could not settle job` at the first failure, then at
+  every 100th. These writes are safe to repeat: completion and requeue only act
+  for their `claim_token`, and a retry is the same sorted-set member each time.
+- **The Engine has to stop meanwhile**: it gives up, and the claim stays.
+  Recovery puts the task back into its channel once this node is gone, so the
+  task runs again.
+- **The shutdown timeout ends**: the interruption only reaches the code of the
+  application, that is the task, its callbacks and the instrumenter. It never
+  cuts a call to Redis, whose outcome would then be unknown. The task goes back
+  to its channel if it has neither finished nor been stored as a retry or as a
+  discarded task.
+- **`reliable_fetch = false`**: Redis knows nothing of the claim, so a requeue
+  is sent only once. If it fails, the task may be lost, and an error is logged.
+
+Delivery stays at-least-once. After a long outage, a task can still run again:
+- the outage was longer than the heartbeat TTL (60 s), so another node judged this
+  one dead;
+- Redis had stored the retry but its reply was lost, and the outage was longer than
+  the retry delay: the retry may already have been promoted when it is stored again.
 
 ## Scheduled and retrying tasks
 
@@ -268,4 +304,5 @@ Paused channels are excluded before claiming.
 Retries use capped exponential backoff with equal jitter. For failure `n`, the
 ceiling is `min(retry_base_delay * 2**(n - 1), retry_max_delay)` and the delay
 is distributed between half and all of that ceiling. Defaults are 15 seconds
-and one hour.
+and one hour. A `retry_delay` callback that returns `NaN` or an infinite delay
+gets this delay too, and a warning is logged.

@@ -33,10 +33,12 @@ module SolidJobs
       begin
         busy = @config.redis_pool.call("HLEN", work_key)
         @config.redis_pool.pipelined do |pipeline|
+          # Only a beat without these two is safe to repeat.
           pipeline.call("INCRBY", Keyspace::PROCESSED, processed) if processed.positive?
           pipeline.call("INCRBY", Keyspace::FAILED, failed) if failed.positive?
-          pipeline.call("SADD", Keyspace::NODES, @identity)
-          pipeline.call(
+          Utilities.idempotent_call(pipeline, "SADD", Keyspace::NODES, @identity)
+          Utilities.idempotent_call(
+            pipeline,
             "HSET",
             node_key,
             "info", JSON.generate(info),
@@ -45,10 +47,10 @@ module SolidJobs
             "quiet", quiet ? "true" : "false",
             "concurrency", @concurrency,
           )
-          pipeline.call("EXPIRE", node_key, TTL)
-          pipeline.call("DEL", work_key)
-          pipeline.call("HSET", work_key, *work.flatten(1)) unless work.empty?
-          pipeline.call("EXPIRE", work_key, TTL)
+          Utilities.idempotent_call(pipeline, "EXPIRE", node_key, TTL)
+          Utilities.idempotent_call(pipeline, "DEL", work_key)
+          Utilities.idempotent_call(pipeline, "HSET", work_key, *work.flatten(1)) unless work.empty?
+          Utilities.idempotent_call(pipeline, "EXPIRE", work_key, TTL)
         end
       ensure
         observe(quiet: quiet, work: work, redis: redis, phase: phase, observed_at: now) unless silent
@@ -107,9 +109,9 @@ module SolidJobs
 
     def cleanup
       @config.redis_pool.pipelined do |pipeline|
-        pipeline.call("SREM", Keyspace::NODES, @identity)
-        pipeline.call("DEL", Keyspace.node(@identity))
-        pipeline.call("DEL", Keyspace.node_work(@identity))
+        Utilities.idempotent_call(pipeline, "SREM", Keyspace::NODES, @identity)
+        Utilities.idempotent_call(pipeline, "DEL", Keyspace.node(@identity))
+        Utilities.idempotent_call(pipeline, "DEL", Keyspace.node_work(@identity))
       end
     ensure
       @config.close

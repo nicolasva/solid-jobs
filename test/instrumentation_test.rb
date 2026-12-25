@@ -444,6 +444,9 @@ class InstrumentationTest < Minitest::Test
 
   def test_engine_reports_successful_and_failed_requeues_to_heartbeat
     claim_class = Struct.new(:result, :claim_token) do
+      def claimed_key = "claimed"
+      def envelope = {"id" => claim_token}
+
       def requeue
         raise result if result.is_a?(Exception)
 
@@ -460,6 +463,7 @@ class InstrumentationTest < Minitest::Test
     engine.instance_variable_set(:@heartbeat, heartbeat)
     engine.instance_variable_set(:@processor_id, 4)
     engine.instance_variable_set(:@redis_status, nil)
+    engine.instance_variable_set(:@control, Queue.new << :stop)
     engine.instance_variable_set(
       :@config,
       Struct.new(:logger).new(Logger.new(StringIO.new)),
@@ -467,9 +471,7 @@ class InstrumentationTest < Minitest::Test
 
     assert engine.send(:requeue, claim_class.new(true, "claim-1"))
     error = SolidRedis::ConnectionError.new("offline")
-    assert_raises(SolidRedis::ConnectionError) do
-      engine.send(:requeue, claim_class.new(error, "claim-2"))
-    end
+    refute engine.send(:requeue, claim_class.new(error, "claim-2"))
     assert_equal [[:redis, 4, "connected"], [:redis, 4, "disconnected"]], messages
   end
 

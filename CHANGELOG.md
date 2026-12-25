@@ -14,6 +14,26 @@ All notable changes to this project will be documented in this file.
 - A server no longer runs a job twice just after its start. Its node has a beat
   before an Engine can claim a job, and its scheduler never takes back the jobs
   of its own node (SJ-R-04). A start that is aborted removes its node.
+- Once a job has run, its Engine repeats the write that settles it (retry,
+  discarded job, completion or requeue) until Redis confirms it, and takes no
+  other job meanwhile. Up to 0.6.0, a connection lost at that moment made the
+  job run again, or ended the Engine while the server still looked healthy.
+- An error reply of Redis (`LOADING` after a restart, `READONLY`, `NOREPLICAS`,
+  a missing ACL permission) no longer ends an Engine or the heartbeat.
+- The interruption at the end of `shutdown_timeout` only reaches the code of
+  the application: the job, its callbacks and the instrumenter. It no longer
+  cuts a call to Redis, and a job that has finished, or whose retry is stored,
+  no longer goes back to its channel as well.
+- A `retry_delay` of `NaN` ended the Engine, and an infinite one parked the job
+  for ever. Both are replaced by the default delay, with a warning.
+- `requeue` on a planned, retrying, discarded or ready job publishes the job
+  before it removes it: a failure in between no longer loses it.
+- The publisher checks that the replies of Redis fit its commands, and raises
+  `SolidRedis::ProtocolError` otherwise. An error while the publication barrier
+  is released is only logged: the job is published by then.
+- A call to SolidEngine that is interrupted (`Timeout.timeout`, `Thread#raise`,
+  `Thread#kill`) closes its connection. The next calls no longer fail with
+  `unexpected request id` although the engine had run them.
 - Due planned and retrying jobs are promoted to their channel by one atomic
   Redis script that reads before it removes. A lost reply, a cut connection or
   a killed scheduler no longer loses a job, a replayed command no longer
@@ -64,6 +84,14 @@ All notable changes to this project will be documented in this file.
 
 - A server that cannot write its first beat does not start. Its node appears in
   `solid_jobs:nodes` shortly before the start is complete.
+- While Redis refuses the write that settles a job, its Engine waits and logs
+  `could not settle job`, at the first refusal and then at every 100th. An
+  Engine that is asked to stop gives up and leaves the claim to Recovery, so
+  that job runs again.
+- With `reliable_fetch = false`, a job that an Engine cannot give back is
+  reported by an error log, and no longer ends the Engine.
+- `requeue` on a stored job leaves the job where it is when a publication
+  interceptor suppresses it. It deleted the job before.
 - Publication interceptors are no longer run again when a planned or retrying
   job becomes due. They run once, when the job is published.
 - A due job whose channel now routes outside the primary Redis keyspace stays

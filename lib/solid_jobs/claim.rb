@@ -101,10 +101,13 @@ module SolidJobs
       :attempt,
       keyword_init: true,
     ) do
+      # ACK and REQUEUE only act for the claim token that they carry, so they
+      # are safe to repeat. The RPUSH of an unreliable claim is not.
       def complete
         if claimed_key
           removed = begin
-            redis_pool.call(
+            Utilities.idempotent_call(
+              redis_pool,
               "EVALSHA", Claim::ACK_SHA, 3,
               claimed_key, claims_key, Keyspace::ATTEMPTS,
               payload, executor_field, claim_token, envelope.fetch("id"),
@@ -112,7 +115,8 @@ module SolidJobs
           rescue SolidRedis::CommandError => error
             raise unless error.message.include?("NOSCRIPT")
 
-            redis_pool.call(
+            Utilities.idempotent_call(
+              redis_pool,
               "EVAL", Claim::ACK, 3,
               claimed_key, claims_key, Keyspace::ATTEMPTS,
               payload, executor_field, claim_token, envelope.fetch("id"),
@@ -127,7 +131,8 @@ module SolidJobs
         if claimed_key
           destination = Keyspace.channel(channel)
           removed = begin
-            redis_pool.call(
+            Utilities.idempotent_call(
+              redis_pool,
               "EVALSHA", Claim::REQUEUE_SHA, 3,
               claimed_key, claims_key, destination,
               payload, executor_field, claim_token,
@@ -135,7 +140,8 @@ module SolidJobs
           rescue SolidRedis::CommandError => error
             raise unless error.message.include?("NOSCRIPT")
 
-            redis_pool.call(
+            Utilities.idempotent_call(
+              redis_pool,
               "EVAL", Claim::REQUEUE, 3,
               claimed_key, claims_key, destination,
               payload, executor_field, claim_token,
