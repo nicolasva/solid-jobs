@@ -264,6 +264,7 @@ module SolidJobs
     end
 
     def self.from_ractor_snapshot(snapshot)
+      $stdout.sync = true # each Ractor has its own $stdout: its buffer would hold the log back
       config = new(
         redis: snapshot.fetch(:redis_config),
         concurrency: snapshot.fetch(:concurrency),

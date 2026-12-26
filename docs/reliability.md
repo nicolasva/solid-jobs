@@ -71,9 +71,6 @@ Known gaps of the current development version, reproduced by the 0.6.1 audit
   (R04d);
 - a `retry_delay` or final-failure callback that raises, or an error whose
   `message` method raises, stops the Engine while its claim is kept (R02c);
-- when the output of the server is a file or a pipe, the log lines of the
-  Engines, the scheduler and the heartbeat stay in memory until the process
-  ends, so a warning can come late, or never after a `SIGKILL` (N-11);
 - a marker that no publisher removes delays every task of its channel, not only
   its own, until it expires (N-12);
 - a channel routed to a named Redis backend with its own `url:` receives
@@ -265,6 +262,10 @@ error log.
 `SolidJobs.config` and the testing mode are Ractor-local, not thread-local.
 Every thread and fiber inside a Ractor shares its configuration, while each
 Ractor owns isolated mutable state and Redis connections.
+
+The Ractors of a server write their log to `$stdout` line by line. The main
+program keeps its own setting: call `$stdout.sync = true` there to see its lines
+at once too when the output is a file or a pipe.
 
 ## Integrity auditing
 

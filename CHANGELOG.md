@@ -37,6 +37,10 @@ All notable changes to this project will be documented in this file.
 - An error whose message is not valid UTF-8 no longer ends the Engine that runs
   the job, then the one of the next server. The bytes that cannot be read are
   replaced when the retry or the discarded job is stored.
+- The log lines of the Engines, the scheduler and the heartbeat are written at
+  once when the output of the server is a file or a pipe. They stayed in memory
+  until the process ended, and were lost if it was killed. The same holds for
+  what a job prints in an Engine.
 - Due planned and retrying jobs are promoted to their channel by one atomic
   Redis script that reads before it removes. A lost reply, a cut connection or
   a killed scheduler no longer loses a job, a replayed command no longer
