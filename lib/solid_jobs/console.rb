@@ -17,10 +17,13 @@ module SolidJobs
       load_application
       apply_options
       server = Conductor.new(config: SolidJobs.config).start
-      read_io, write_io = IO.pipe
-      handlers = install_signal_handlers(write_io)
-      wait_for_shutdown(server, read_io)
-      server.stop
+      begin
+        read_io, write_io = IO.pipe
+        handlers = install_signal_handlers(write_io)
+        wait_for_shutdown(server, read_io)
+      ensure
+        server.stop
+      end
       0
     ensure
       handlers&.each { |signal, handler| Signal.trap(signal, handler) }
@@ -85,14 +88,13 @@ module SolidJobs
       SolidJobs.config.shutdown_timeout = @options[:timeout] if @options[:timeout]
     end
 
+    # Linux has no INFO signal.
     def install_signal_handlers(write_io)
-      SIGNALS.to_h do |signal|
+      (SIGNALS & Signal.list.keys).to_h do |signal|
         previous = Signal.trap(signal) do
           write_io.write_nonblock("#{signal}\n", exception: false)
         end
         [signal, previous]
-      rescue ArgumentError
-        [signal, "DEFAULT"]
       end
     end
 
@@ -102,7 +104,7 @@ module SolidJobs
           signal = read_io.gets&.strip
           return if handle_signal(server, signal)
         end
-        remote = server.remote_signal
+        remote = server.next_control_signal
         return if remote && handle_signal(server, remote)
       end
     end

@@ -14,4 +14,30 @@ class CLITest < Minitest::Test
     assert_equal "production", options[:environment]
     assert_equal 15.0, options[:timeout]
   end
+
+  class BrokenServer
+    attr_reader :stopped
+
+    def start
+      self
+    end
+
+    def next_control_signal
+      raise "broken"
+    end
+
+    def stop
+      @stopped = true
+    end
+  end
+
+  def test_whatever_ends_the_main_loop_stops_the_server
+    server = BrokenServer.new
+    SolidJobs::Conductor.define_singleton_method(:new) { |**| server }
+
+    assert_raises(RuntimeError) { SolidJobs::Console.new.run([]) }
+    assert server.stopped
+  ensure
+    SolidJobs::Conductor.singleton_class.remove_method(:new)
+  end
 end

@@ -269,6 +269,23 @@ module SolidJobs
       @started
     end
 
+    # The next signal that Node#request_control has sent to this server, or nil.
+    # A server without a Redis channel never asks Redis. An outage of Redis does
+    # not end the server: it is reported once, until Redis answers again.
+    def next_control_signal
+      return if config.redis_channel_entries.empty?
+
+      signal = remote_signal
+      @control_failed = false
+      signal
+    rescue SolidRedis::Error => error
+      unless @control_failed
+        config.logger.warn("Redis control signals failed, retrying: #{error.class}: #{error.message}")
+      end
+      @control_failed = true
+      nil
+    end
+
     private
 
     # Channels routed to a non-Redis backend run in Ractors (one client each)

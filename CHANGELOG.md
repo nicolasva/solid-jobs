@@ -11,6 +11,11 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The command `solid-jobs` runs until a signal ends it, then exits with status 0.
+  Since 0.4.0, it ended by itself about a second after its start (`private method
+  'remote_signal'`, or `unsupported signal 'SIGINFO'` on Linux), without waiting
+  for its jobs. It also stays up while Redis is away, obeys the signals sent to
+  its node, and always stops its server (SJ-C-01).
 - The gem contains the two files of the warm pool. Since 0.5.0, a job routed to
   a warm worker raised `LoadError` when it was enqueued from an installed gem.
   The README shows how to start the workers from there (SJ-G-01).
