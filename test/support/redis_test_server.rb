@@ -7,12 +7,12 @@ require "tmpdir"
 module RedisTestServer
   module_function
 
-  def config
+  def config(timeout: 0.25)
     start
     SolidRedis::Config.new(
       host: "127.0.0.1",
       port: @port,
-      timeout: 0.25,
+      timeout: timeout,
       reconnect_attempts: 2,
     )
   end

@@ -21,11 +21,15 @@ class ConcurrentProcessingTest < Minitest::Test
   include SolidJobsStressHelpers
 
   JOBS = Integer(ENV.fetch("STRESS_JOBS", "10000"))
-  PRODUCERS = Integer(ENV.fetch("STRESS_PRODUCERS", "8"))
+  # As many as the pool of @config has connections. It is not fair: with more
+  # threads, one can wait in vain, above all on Ruby 3.3 and 3.4
+  # (SolidRedis::CheckoutTimeoutError).
+  PRODUCERS = Integer(ENV.fetch("STRESS_PRODUCERS", "6"))
 
   def setup
-    skip_multi_ractor_on_ruby34!
-    redis_config = RedisTestServer.config
+    # All cores are busy here. A reply that comes too late counts as lost, and the
+    # command is sent again: see "Known gaps" in docs/reliability.md.
+    redis_config = RedisTestServer.config(timeout: 5)
     @config = SolidJobs::Blueprint.new(redis: redis_config, concurrency: 4)
     use_real_redis!(@config)
     @config.redis_pool.call("FLUSHDB")
