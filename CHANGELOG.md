@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- The gem contains the two files of the warm pool. Since 0.5.0, a job routed to
+  a warm worker raised `LoadError` when it was enqueued from an installed gem.
+  The README shows how to start the workers from there (SJ-G-01).
 - A server no longer runs a job twice just after its start. Its node has a beat
   before an Engine can claim a job, and its scheduler never takes back the jobs
   of its own node (SJ-R-04). A start that is aborted removes its node.

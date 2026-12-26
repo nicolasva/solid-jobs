@@ -15,7 +15,10 @@ Gem::Specification.new do |spec|
 
   # Named one by one: docs/ also holds audits and specifications, which must not
   # be published with the gem.
-  spec.files = Dir["exe/*", "lib/**/*.rb", "docs/reliability.md", "README.md", "CHANGELOG.md", "LICENSE.txt"]
+  spec.files = Dir[
+    "exe/*", "lib/**/*.rb", "app/jobs/solid_jobs_generic_executor.rb", "script/warm_worker.rb",
+    "docs/reliability.md", "README.md", "CHANGELOG.md", "LICENSE.txt",
+  ]
   spec.bindir = "exe"
   spec.executables = ["solid-jobs"]
   spec.require_paths = ["lib"]

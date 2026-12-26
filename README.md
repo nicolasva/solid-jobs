@@ -531,8 +531,9 @@ as a `SolidJobsGenericExecutor` task, which forwards them over a Unix socket.
   connects to `/tmp/solid_jobs_rails_<worker_id>.sock`, sends
   `{"target_class": ..., "arguments": [...]}` as one JSON line, and returns the
   result or raises `SolidJobsGenericExecutor::RemoteError`. The worker is chosen
-  as `crc32(task name) % SOLID_JOBS_WARM_WORKERS` (default `1`, stable across processes). Require this file
-  explicitly (it is loaded automatically on first routing).
+  as `crc32(task name) % SOLID_JOBS_WARM_WORKERS` (default `1`, stable across processes). It is loaded
+  automatically on first routing, but the server runs it without having routed anything: require it in your
+  application (see below).
 - `script/warm_worker.rb` — a standalone process, run outside any Ractor, that
   loads `config/environment.rb` from its working directory once, listens on the
   socket, resolves the class with `Object.const_get`, runs `execute_task` (or
@@ -548,9 +549,17 @@ yourself (systemd, foreman, Procfile, ...), one per worker id, from the Rails
 root:
 
 ```bash
-SOLID_JOBS_WARM_WORKERS=2 bundle exec ruby script/warm_worker.rb 0 &
-SOLID_JOBS_WARM_WORKERS=2 bundle exec ruby script/warm_worker.rb 1 &
+warm_worker="$(bundle info solid-jobs --path)/script/warm_worker.rb"
+SOLID_JOBS_WARM_WORKERS=2 bundle exec ruby "$warm_worker" 0 &
+SOLID_JOBS_WARM_WORKERS=2 bundle exec ruby "$warm_worker" 1 &
 bundle exec solid-jobs --require ./config/environment --concurrency 8 --channel critical
+```
+
+The application has to know the executor, for example in
+`config/initializers/solid_jobs.rb`:
+
+```ruby
+require File.join(Gem.loaded_specs.fetch("solid-jobs").full_gem_path, "app/jobs/solid_jobs_generic_executor")
 ```
 
 The worker count used by the runner must match the number of workers started.
