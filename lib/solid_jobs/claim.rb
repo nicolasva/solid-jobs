@@ -18,17 +18,14 @@ module SolidJobs
     # it has gone and the barrier will expire. Only a row of LOOK_AHEAD such
     # jobs could stop the channel until then: once abandoned, it goes behind
     # the others. The next jobs are only read until one can be taken, so an
-    # error loses none of them.
+    # error loses none of them. Recovery names the barrier of a job without a
+    # publication field after the bytes of the job.
     TAKE = <<~LUA.freeze
       local function take(prefix)
         local barrier
         local function published(payload)
           local job = cjson.decode(payload)
-          local publication = job["#{PublicationBarrier::FIELD}"]
-          if not publication then
-            return job
-          end
-          barrier = prefix .. publication
+          barrier = prefix .. (job["#{PublicationBarrier::FIELD}"] or redis.sha1hex(payload))
           if redis.call("exists", barrier) == 0 then
             return job
           end

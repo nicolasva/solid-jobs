@@ -43,8 +43,9 @@ that the executor still owns the current journal generation before changing
 state. A delayed or revived executor cannot complete or requeue a newer claim.
 
 The envelope retains its canonical `channel`, allowing another node to restore
-it after its owner dies. Recovery uses node liveness and heartbeat, never claim
-age alone, so a legitimate long-running task is not stolen.
+it, byte for byte, after its owner dies. Recovery uses node liveness and
+heartbeat, never claim age alone, so a legitimate long-running task is not
+stolen.
 
 ## Failure boundaries
 

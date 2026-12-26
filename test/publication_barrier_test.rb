@@ -2,21 +2,24 @@
 
 require_relative "test_helper"
 require_relative "support/redis_test_server"
+require "socket"
 
 # N-12: a barrier that nobody releases (the publisher died, or Redis refused
 # the release) delays its own job only, not the whole channel. And a claim
 # that comes during a publication, as those of an idle Engine do, changes
 # nothing to the order of the jobs.
 class PublicationBarrierTest < Minitest::Test
-  # Runs a block in the middle of a publication: after the LPUSH, before the
-  # barriers are released.
-  class DuringPublication
-    def initialize(&block)
+  # Runs a block once, during an event. job.enqueued comes in the middle of a
+  # publication, job.recovered in the middle of a recovery: after the job is in
+  # its channel, before its barrier is released.
+  class During
+    def initialize(event, &block)
+      @event = event
       @block = block
     end
 
     def instrument(name, _payload = nil)
-      block, @block = @block, nil if name == "job.enqueued"
+      block, @block = @block, nil if name == @event
       block&.call
     end
   end
@@ -61,7 +64,7 @@ class PublicationBarrierTest < Minitest::Test
     [1, 6, 50].each do |size|
       with_both_kinds_of_claims do
         taken = nil
-        jobs = publish(size, instrumenter: DuringPublication.new { taken = take(3) })
+        jobs = publish(size, instrumenter: During.new("job.enqueued") { taken = take(3) })
 
         assert_empty taken, "a job was taken before the end of its publication"
         assert_equal jobs, take(size + 1), "#{size} jobs"
@@ -84,6 +87,21 @@ class PublicationBarrierTest < Minitest::Test
 
       release(batch)
       assert_equal batch.sort, take(51).sort
+    end
+  end
+
+  # With or without a publication field: see N-02 in recovery_test.rb.
+  def test_a_recovered_job_is_not_taken_before_its_event
+    [{}, {SolidJobs::PublicationBarrier::FIELD => "0123456789abcdef"}].each do |field|
+      with_both_kinds_of_claims do
+        taken = nil
+        @config.instrumenter = During.new("job.recovered") { taken = take(2) }
+        abandon(field.merge("id" => "recovered", "task" => "AnyJob", "arguments" => [], "channel" => "default"))
+
+        assert_equal 1, SolidJobs::Recovery.call(config: @config).result
+        assert_equal [], taken, "the job was taken before job.recovered"
+        assert_equal ["recovered"], take(2)
+      end
     end
   end
 
@@ -121,6 +139,11 @@ class PublicationBarrierTest < Minitest::Test
       .publish_many("task" => "AnyJob", "arguments" => Array.new(size) { [] }, "channel" => "default")
   ensure
     config&.close
+  end
+
+  # Leaves a job in the hands of a server that is gone.
+  def abandon(job)
+    @config.redis_pool.call("LPUSH", SolidJobs::Keyspace.claimed("#{Socket.gethostname}:999999:dead", 0), JSON.generate(job))
   end
 
   # Puts the barriers of the jobs back, as if they had never been released.

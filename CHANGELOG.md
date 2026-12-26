@@ -41,6 +41,10 @@ All notable changes to this project will be documented in this file.
   once when the output of the server is a file or a pipe. They stayed in memory
   until the process ended, and were lost if it was killed. The same holds for
   what a job prints in an Engine.
+- Recovery gives a job back exactly as it was written. A job without a
+  publication field (enqueued by a version before 0.5.0, or written by another
+  program) was rewritten by Redis: its numbers were rounded to 14 digits, and
+  its empty lists became empty objects.
 - A job whose publication was not finished (its publisher died, or Redis refused
   the last step) no longer stops its channel for 30 seconds: the next jobs go
   first, and it keeps its place. A batch of 20 jobs or more in this state is
@@ -60,9 +64,8 @@ All notable changes to this project will be documented in this file.
   error in one no longer stops the other or ends the scheduler loop. Errors
   are logged at most once per minute per phase and error class.
 - Six integration tests defined inside `ensure` blocks were never run. They
-  now run; `test_two_recoverers_atomically_restore_each_job_once` fails until
-  Recovery stops re-encoding legacy payloads. A test inventory fails the suite
-  if a test method is nested again.
+  now run, and a test inventory fails the suite if a test method is nested
+  again.
 - Without `SOLID_ENGINE_BIN`, the SolidEngine reliability tests no longer hide
   a teardown `NoMethodError` behind their skip.
 

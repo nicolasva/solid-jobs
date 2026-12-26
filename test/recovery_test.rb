@@ -123,6 +123,30 @@ class RecoveryTest < Minitest::Test
     assert_equal 1, runs
   end
 
+  # N-02, R04e: a job of a version before 0.5.0, or written by another program,
+  # has no publication field. Decoded and encoded again by Redis, its big
+  # numbers lose digits and its empty lists become empty objects.
+  def test_recovery_gives_a_job_back_byte_for_byte
+    payloads = [
+      '{"task":"AnyJob","id":"numbers","channel":"default","arguments":[12345678901234567,0.30000000000000004,1.0,1e3]}',
+      '{"channel":"default","arguments":[[],{"list":[]},{},null],"task":"AnyJob","id":"empty"}',
+      '{ "id": "text", "channel": "default", "task": "AnyJob", "arguments": ["\\u00e9/\\/ \u00e9"] }',
+      JSON.generate("id" => "current", "channel" => "default", "task" => "AnyJob", "arguments" => [2**60, []],
+                    SolidJobs::PublicationBarrier::FIELD => "0123456789abcdef"),
+    ]
+    payloads.each_with_index do |payload, index|
+      redis("LPUSH", SolidJobs::Keyspace.claimed("#{Socket.gethostname}:999999:dead", index), payload)
+    end
+
+    assert_equal payloads.size, SolidJobs::Recovery.call(config: @config).result
+
+    assert_equal payloads.sort, redis("LRANGE", SolidJobs::Keyspace.channel("default"), 0, -1).sort
+    assert_empty redis("KEYS", "#{SolidJobs::Keyspace::PUBLICATION_PREFIX}*")
+    claims = SolidJobs::Claim.new(@config, identity: "host:1:x", processor_id: 0)
+    expected = payloads.to_h { |payload| JSON.parse(payload).values_at("id", "arguments") }
+    assert_equal expected, Array.new(payloads.size) { claims.next.tap(&:complete).envelope.values_at("id", "arguments") }.to_h
+  end
+
   # The instrumenter, which can be slow, is only called once the server runs.
   def test_a_silent_beat_writes_the_node_without_an_observation
     observations = []

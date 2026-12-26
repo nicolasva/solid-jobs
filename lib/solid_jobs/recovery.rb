@@ -6,25 +6,23 @@ require "socket"
 module SolidJobs
   class Recovery < Service::Base
     CLAIMED_PATTERN = "#{Keyspace::PREFIX}:node:*:claimed:*".freeze
+    # The payload is moved as it is: cjson would change its numbers and its
+    # empty lists. Without a publication field (a version before 0.5.0, another
+    # program), its barrier is named after its bytes, as in Claim::TAKE.
     RESTORE_ONE = <<~LUA.freeze
       local payload = redis.call("rpop", KEYS[1])
       if payload then
         local envelope = cjson.decode(payload)
-        local publication = envelope["#{PublicationBarrier::FIELD}"]
-        if not publication then
-          publication = ARGV[3]
-          envelope["#{PublicationBarrier::FIELD}"] = publication
-          payload = cjson.encode(envelope)
-        end
+        local publication = envelope["#{PublicationBarrier::FIELD}"] or redis.sha1hex(payload)
         redis.call(
           "set",
           ARGV[1] .. publication,
-          ARGV[4],
+          ARGV[3],
           "PX",
           ARGV[2]
         )
         redis.call("rpush", "#{Keyspace::PREFIX}:channel:" .. envelope["channel"], payload)
-        return {payload, publication, ARGV[4]}
+        return {payload, publication, ARGV[3]}
       end
     LUA
 
@@ -39,8 +37,7 @@ module SolidJobs
 
         while (restored = @config.redis_pool.call(
           "EVAL", RESTORE_ONE, 1, key,
-          Keyspace::PUBLICATION_PREFIX, PublicationBarrier::TIMEOUT_MS,
-          SecureRandom.hex(16), SecureRandom.hex(16),
+          Keyspace::PUBLICATION_PREFIX, PublicationBarrier::TIMEOUT_MS, SecureRandom.hex(16),
         ))
           payload, publication, owner = restored
           recovered += 1
