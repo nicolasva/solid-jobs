@@ -54,6 +54,20 @@ module SolidJobs
       redis.respond_to?(:idempotent_call) ? redis.idempotent_call(*command) : redis.call(*command)
     end
 
+    # JSON only takes valid UTF-8, and the message of an error can quote any
+    # bytes. Those of an encoding that Ruby cannot convert are read as UTF-8.
+    def readable_text(value)
+      text = value.to_s
+      return text if text.encoding == Encoding::UTF_8 && text.valid_encoding?
+
+      begin
+        text = text.encode(Encoding::UTF_8, invalid: :replace, undef: :replace) unless text.encoding == Encoding::BINARY
+      rescue Encoding::ConverterNotFoundError
+        nil
+      end
+      text.dup.force_encoding(Encoding::UTF_8).scrub
+    end
+
     # A sorted-set score as returned by Redis, where "inf" and "-inf" are valid.
     def redis_score(value)
       return Float(value) unless value.is_a?(String)

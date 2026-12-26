@@ -49,6 +49,23 @@ class CountedFailingJob
   end
 end
 
+# The messages of real errors quote file names, binary data, text in Latin-1.
+# Each one with what is stored. Ruby has no converter for Windows-1258.
+class UnreadableMessageJob < CountedFailingJob
+  MESSAGES = {
+    "UTF-8" => ["caf\xE9", "caf\uFFFD"],
+    "BINARY" => ["caf\u00E9 \xE9".b, "caf\u00E9 \uFFFD"],
+    "ISO-8859-1" => ["caf\xE9".dup.force_encoding("ISO-8859-1"), "caf\u00E9"],
+    "Windows-1258" => ["caf\xE9".dup.force_encoding("Windows-1258"), "caf\uFFFD"],
+  }.freeze
+
+  def execute_task(encoding)
+    super()
+  rescue RuntimeError
+    raise MESSAGES.fetch(encoding).first
+  end
+end
+
 class NotANumberDelayJob < CountedFailingJob
   def self.retry_delay_callback(*) = Float::NAN
 end
@@ -154,6 +171,23 @@ class RedisFailureTest < Minitest::Test
     assert_equal 1, runs
     assert_equal [id], ids(@direct.call("ZRANGE", DISCARDED, 0, -1))
     assert_equal 1, events("job.dead", id)
+  end
+
+  # N-10: JSON refuses a message that is not valid UTF-8.
+  def test_an_unreadable_error_message_ends_neither_the_job_nor_the_engine
+    start_engine
+    UnreadableMessageJob::MESSAGES.each do |encoding, (_message, stored)|
+      retried = publish("UnreadableMessageJob", encoding, max_failures: 1)
+      discarded = publish("UnreadableMessageJob", encoding)
+      {RETRIES => retried, DISCARDED => discarded}.each do |set, id|
+        payload = nil
+        wait_until { payload = @direct.call("ZRANGE", set, 0, -1).map { |raw| JSON.parse(raw) }.find { |job| job["id"] == id } }
+        assert_equal stored, payload.fetch("exception_message"), encoding
+      end
+    end
+    wait_until { settled? }
+
+    assert_equal({processed: 0, failed: 8}, stop_engine)
   end
 
   # The retry is in Redis, its reply is lost: the same retry is written again,

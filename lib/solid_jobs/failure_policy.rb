@@ -10,7 +10,7 @@ module SolidJobs
       now = Time.now
       now_ms = Utilities.realtime_milliseconds
       failure_count = Integer(payload.fetch("failure_count", 0)) + 1
-      payload["exception_message"] = @error.message.to_s
+      payload["exception_message"] = Utilities.readable_text(@error.message)
       payload["exception_type"] = @error.class.name
       payload["first_failed_ms"] ||= now_ms
       payload["last_failed_ms"] = now_ms

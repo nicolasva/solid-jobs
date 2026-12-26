@@ -69,9 +69,8 @@ Known gaps of the current development version, reproduced by the 0.6.1 audit
   gets no reply, can leave the task twice (R03a);
 - Recovery can erase a reservation made by a node it wrongly judged dead
   (R04d);
-- a `retry_delay` or final-failure callback that raises, or an error message
-  that is not valid UTF-8, stops the Engine while its claim is kept (R02c,
-  N-10);
+- a `retry_delay` or final-failure callback that raises, or an error whose
+  `message` method raises, stops the Engine while its claim is kept (R02c);
 - when the output of the server is a file or a pipe, the log lines of the
   Engines, the scheduler and the heartbeat stay in memory until the process
   ends, so a warning can come late, or never after a `SIGKILL` (N-11);

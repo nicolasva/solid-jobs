@@ -34,6 +34,9 @@ All notable changes to this project will be documented in this file.
 - A call to SolidEngine that is interrupted (`Timeout.timeout`, `Thread#raise`,
   `Thread#kill`) closes its connection. The next calls no longer fail with
   `unexpected request id` although the engine had run them.
+- An error whose message is not valid UTF-8 no longer ends the Engine that runs
+  the job, then the one of the next server. The bytes that cannot be read are
+  replaced when the retry or the discarded job is stored.
 - Due planned and retrying jobs are promoted to their channel by one atomic
   Redis script that reads before it removes. A lost reply, a cut connection or
   a killed scheduler no longer loses a job, a replayed command no longer
