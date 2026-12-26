@@ -32,12 +32,22 @@ class CliProcessTest < Minitest::Test
     assert_equal "KILL", result.signal
     assert_operator result.elapsed, :>=, 0.5
     assert_operator result.elapsed, :<, 10
-    assert process.wait_for(timeout: 5) { !alive?(grandchild) }, "the grandchild outlived the deadline"
+    assert ends_soon?(grandchild), "the grandchild outlived the deadline"
   ensure
     process&.cleanup
   end
 
   private
+
+  # A killed process exists until init has buried it.
+  def ends_soon?(pid)
+    100.times do
+      return true unless alive?(pid)
+
+      sleep 0.05
+    end
+    false
+  end
 
   def alive?(pid)
     Process.kill(0, pid)
