@@ -7,15 +7,66 @@ require "digest/sha1"
 module SolidJobs
   class Claim
     TIMEOUT = 0.25
-    RESERVE = <<~LUA.freeze
-      local payload = redis.call("rpop", KEYS[1])
-      if not payload then
+
+    # How many jobs a claim looks at, and after how long a whole row of them
+    # that waits for its publication is taken for an abandoned batch.
+    LOOK_AHEAD = 20
+    ABANDONED_AFTER_MS = 5_000
+
+    # Takes the oldest job of the channel whose publication is finished. A job
+    # that still has its barrier keeps its place: its publisher is at work, or
+    # it has gone and the barrier will expire. Only a row of LOOK_AHEAD such
+    # jobs could stop the channel until then: once abandoned, it goes behind
+    # the others. The next jobs are only read until one can be taken, so an
+    # error loses none of them.
+    TAKE = <<~LUA.freeze
+      local function take(prefix)
+        local barrier
+        local function published(payload)
+          local job = cjson.decode(payload)
+          local publication = job["#{PublicationBarrier::FIELD}"]
+          if not publication then
+            return job
+          end
+          barrier = prefix .. publication
+          if redis.call("exists", barrier) == 0 then
+            return job
+          end
+        end
+
+        local payload = redis.call("rpop", KEYS[1])
+        if not payload then
+          return nil
+        end
+        local job = published(payload)
+        if job then
+          return payload, job
+        end
+        redis.call("rpush", KEYS[1], payload)
+
+        for index = 2, #{LOOK_AHEAD} do
+          payload = redis.call("lindex", KEYS[1], -index)
+          if not payload then
+            return nil
+          end
+          local readable, next_job = pcall(published, payload)
+          if readable and next_job then
+            redis.call("lrem", KEYS[1], -1, payload)
+            return payload, next_job
+          end
+        end
+
+        if redis.call("pttl", barrier) < #{PublicationBarrier::TIMEOUT_MS - ABANDONED_AFTER_MS} then
+          for _ = 1, #{LOOK_AHEAD} do
+            redis.call("lpush", KEYS[1], redis.call("rpop", KEYS[1]))
+          end
+        end
         return nil
       end
-      local job = cjson.decode(payload)
-      local publication = job["#{PublicationBarrier::FIELD}"]
-      if publication and redis.call("exists", ARGV[5] .. publication) == 1 then
-        redis.call("rpush", KEYS[1], payload)
+    LUA
+    RESERVE = (TAKE + <<~LUA).freeze
+      local payload, job = take(ARGV[5])
+      if not payload then
         return nil
       end
 
@@ -33,18 +84,8 @@ module SolidJobs
       redis.call("hset", KEYS[3], ARGV[3], cjson.encode(metadata))
       return {payload, attempt}
     LUA
-    POP_READY = <<~LUA.freeze
-      local payload = redis.call("rpop", KEYS[1])
-      if not payload then
-        return nil
-      end
-      local job = cjson.decode(payload)
-      local publication = job["#{PublicationBarrier::FIELD}"]
-      if publication and redis.call("exists", ARGV[1] .. publication) == 1 then
-        redis.call("rpush", KEYS[1], payload)
-        return nil
-      end
-      return payload
+    POP_READY = (TAKE + <<~LUA).freeze
+      return (take(ARGV[1]))
     LUA
     REGISTER = <<~LUA.freeze
       local attempt = redis.call("hincrby", KEYS[2], ARGV[1], 1)

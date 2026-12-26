@@ -445,6 +445,7 @@ SolidJobs emits the v1 lifecycle events `job.enqueued`, `job.journaled`,
 Ready jobs are not reservable until `job.enqueued` and `job.journaled` have
 been emitted; an expiring Redis publication barrier preserves this order
 without stranding work if a publisher exits or cannot confirm the publication.
+Meanwhile, the next jobs of the channel go first.
 The scheduler also emits `job.quarantined` (`quarantine_id`, `reason`,
 `source`) and, for held due jobs, `job.promotion_blocked` (`backend`, `source`,
 `due_at`). Both carry the usual `job_id`, `queue` and `job_class` when they can

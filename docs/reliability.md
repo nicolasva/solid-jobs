@@ -33,6 +33,10 @@ A ready payload has a short-lived publication barrier while its
 `job.enqueued` and `job.journaled` events are emitted. Executors leave marked
 payloads in READY until the publisher removes the marker. Markers expire after
 30 seconds, so a publisher crash can delay a task but cannot strand it.
+Meanwhile, executors take the next tasks of the channel, up to the 20th. A longer
+row of marked payloads, such as a batch whose publisher crashed, stops the
+channel for 5 seconds. Then each attempt to claim a task moves 20 of them behind
+the others.
 
 Completion and requeue are fenced by `claim_token`. Their Lua scripts verify
 that the executor still owns the current journal generation before changing
@@ -71,8 +75,6 @@ Known gaps of the current development version, reproduced by the 0.6.1 audit
   (R04d);
 - a `retry_delay` or final-failure callback that raises, or an error whose
   `message` method raises, stops the Engine while its claim is kept (R02c);
-- a marker that no publisher removes delays every task of its channel, not only
-  its own, until it expires (N-12);
 - a channel routed to a named Redis backend with its own `url:` receives
   tasks that no Engine consumes (B01).
 
@@ -208,7 +210,7 @@ their set and the other due tasks are still promoted. Without the second, the
 due tasks of that backend are held, and the other ones are promoted. A warning
 names the backend and the keys to allow. The scheduler compares the keyspaces
 again after 30 seconds, so the held tasks leave their set once the ACL is
-corrected.
+corrected. A user whose commands are allowed one by one also needs `PTTL`.
 
 **Rolling upgrades.** A 0.6.0 scheduler still removes due entries before
 publishing them. Both versions can run side by side: when a 0.6.0 node wins a

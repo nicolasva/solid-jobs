@@ -41,6 +41,10 @@ All notable changes to this project will be documented in this file.
   once when the output of the server is a file or a pipe. They stayed in memory
   until the process ended, and were lost if it was killed. The same holds for
   what a job prints in an Engine.
+- A job whose publication was not finished (its publisher died, or Redis refused
+  the last step) no longer stops its channel for 30 seconds: the next jobs go
+  first, and it keeps its place. A batch of 20 jobs or more in this state is
+  moved behind the other jobs once it is 5 seconds old.
 - Due planned and retrying jobs are promoted to their channel by one atomic
   Redis script that reads before it removes. A lost reply, a cut connection or
   a killed scheduler no longer loses a job, a replayed command no longer

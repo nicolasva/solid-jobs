@@ -922,12 +922,14 @@ class RedisPromotionTest < Minitest::Test
     ready = ready_raw.map { |raw| JSON.parse(raw) }.find { |job| job.fetch("id") == id }
     barrier = SolidJobs::Keyspace.publication(ready.fetch(SolidJobs::PublicationBarrier::FIELD))
     assert_includes 1..SolidJobs::PublicationBarrier::TIMEOUT_MS, @config.redis_pool.call("PTTL", barrier)
-    claim = SolidJobs::Claim.new(@config, identity: "host:1:promotion", processor_id: 1)
-    assert_nil claim.next, "reservable before the expiry of its barrier"
+    claims = Array.new(ready_raw.size) { |index| SolidJobs::Claim.new(@config, identity: "host:1:promotion", processor_id: index) }
+    taken = claims.map { |claim| claim.next&.envelope&.fetch("id") }
+    refute_includes taken, id, "reservable before the expiry of its barrier"
+    assert_nil taken.last, "the other jobs do not wait for this barrier"
 
     @config.redis_pool.call("PEXPIRE", barrier, 1)
     assert wait_for(2) { @config.redis_pool.call("EXISTS", barrier).zero? }
-    assert_equal id, claim.next&.envelope&.fetch("id")
+    assert_equal id, claims.last.next&.envelope&.fetch("id")
   end
 
   # Creates the timer's Redis user, or changes its rules.
