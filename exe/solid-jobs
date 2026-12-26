@@ -4,4 +4,20 @@
 require "solid_jobs"
 require "solid_jobs/console"
 
-exit SolidJobs::Console.new.run
+console = SolidJobs::Console.new
+
+# Ruby waits for all its Ractors before it ends: a component that did not stop
+# would keep the process for ever. This handler is registered before the
+# application is loaded, so it runs after those of the application.
+at_exit do
+  if console.abandoned?
+    begin
+      warn $!.full_message unless $!.is_a?(SystemExit)
+      $stdout.flush
+    ensure
+      exit!(1)
+    end
+  end
+end
+
+exit console.run

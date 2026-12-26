@@ -5,11 +5,14 @@ require "timeout"
 module SolidJobs
   class Conductor
     # Extra time granted beyond shutdown_timeout before a component is
-    # considered stuck, and how many times :stop is re-sent before giving up.
+    # considered stuck.
     STOP_GRACE = 5.0
-    STOP_RESENDS = 3
 
     attr_reader :config, :identity, :ractors
+
+    # The names of the components that the last #stop could not end, or that had
+    # failed before. One of them may still be running a job.
+    attr_reader :abandoned
 
     def initialize(config: SolidJobs.config, stop_grace: STOP_GRACE)
       @config = config
@@ -17,6 +20,7 @@ module SolidJobs
       @ractors = []
       @scheduler = nil
       @heartbeat = nil
+      @abandoned = []
       @started = false
       @backend_threads = []
       @backend_workers = []
@@ -29,6 +33,7 @@ module SolidJobs
 
     def start
       raise Error, "Conductor is already running" if @started
+      raise Error, "Conductor cannot start again: its last stop did not end #{abandoned.join(", ")}" if abandoned.any?
 
       return start_backend_only if config.redis_channel_entries.empty?
 
@@ -158,19 +163,22 @@ module SolidJobs
       self
     end
 
+    # All components get :stop at once and have the same time to end:
+    # shutdown_timeout for the job in progress, then the grace. The heartbeat
+    # comes last: without it, another server would take the jobs that still run
+    # here. A component that does not end is abandoned, see #abandoned.
     def stop
       return [] unless @started
 
       @backend_stop = true
-      @ractors.each { |ractor| ractor.send(:stop) }
-      @scheduler&.send(:stop)
+      [*@ractors, @scheduler, *@backend_ractors].compact.each { |ractor| tell_to_stop(ractor) }
+      deadline = monotonic_time + config.shutdown_timeout + @stop_grace
       results = @ractors.each_with_index.map do |ractor, index|
-        await_termination(ractor, "processor #{index}")
+        await("processor #{index}", deadline) { RactorSupport.value(ractor) }
       end
-      await_termination(@scheduler, "scheduler") if @scheduler
-      @heartbeat&.send(:stop)
-      await_termination(@heartbeat, "heartbeat") if @heartbeat
-      results.concat(stop_backend_workers)
+      await("scheduler", deadline) { RactorSupport.value(@scheduler) } if @scheduler
+      results.concat(stop_backend_workers(deadline))
+      stop_heartbeat(deadline) if @heartbeat
       @ractors = []
       @scheduler = nil
       @heartbeat = nil
@@ -211,6 +219,17 @@ module SolidJobs
       return if RUBY_PLATFORM.include?("darwin") || !Socket.respond_to?(:tcp_fast_fallback=)
 
       Socket.tcp_fast_fallback = false
+    end
+
+    def stop_heartbeat(deadline)
+      tell_to_stop(@heartbeat)
+      await("heartbeat", [deadline, monotonic_time + @stop_grace].max) { RactorSupport.value(@heartbeat) }
+    end
+
+    def tell_to_stop(ractor)
+      ractor.send(:stop)
+    rescue Ractor::ClosedError
+      nil # it had failed, #await reports it
     end
 
     # Channels routed to a non-Redis backend run in Ractors (one client each)
@@ -297,14 +316,14 @@ module SolidJobs
       self
     end
 
-    def stop_backend_workers
-      @backend_ractors.each { |ractor| ractor.send(:stop) }
+    def stop_backend_workers(deadline)
       ractor_results = @backend_ractors.each_with_index.map do |ractor, index|
-        await_termination(ractor, "backend worker #{index}")
+        await("backend worker #{index}", deadline) { RactorSupport.value(ractor) }
       end
       @backend_ractors = []
-      deadline = config.shutdown_timeout + @stop_grace
-      @backend_threads.each { |thread| thread.join(deadline) || thread.kill }
+      @backend_threads.each_with_index do |thread, index|
+        await("backend worker #{index}", deadline) { thread.join } || thread.kill
+      end
       results = @backend_workers.map { |worker| {processed: worker.processed, failed: worker.failed} }
       @backend_threads = []
       @backend_workers = []
@@ -322,37 +341,29 @@ module SolidJobs
       config.logger.warn(format(RUBY34_MULTI_RACTOR_WARNING, RUBY_VERSION))
     end
 
-    # Waits for a component Ractor to return after :stop. Ruby 3.4 can lose
-    # the wakeup of a Ractor.receive running in a secondary thread while the
-    # inbox is busy; a fresh :stop message re-triggers it. If the component
-    # still does not return, it is abandoned so shutdown never hangs forever.
-    def await_termination(ractor, name)
-      deadline = config.shutdown_timeout + @stop_grace
-      resends = 0
-      begin
-        Timeout.timeout(deadline) { RactorSupport.value(ractor) }
-      rescue Timeout::Error
-        if resends < STOP_RESENDS
-          resends += 1
-          config.logger.warn(
-            "SolidJobs #{name} did not stop within #{deadline}s, " \
-            "re-sending :stop (#{resends}/#{STOP_RESENDS})",
-          )
-          begin
-            ractor.send(:stop)
-          rescue Ractor::ClosedError
-            nil
-          end
-          retry
-        end
-        config.logger.error("SolidJobs #{name} did not stop; abandoning it")
-        nil
-      end
+    # What the block returns once the component has ended. A component that does
+    # not end before the deadline, or that had failed, is reported instead of
+    # stopping the shutdown.
+    def await(name, deadline, &ending)
+      Timeout.timeout([deadline - monotonic_time, 0.1].max, &ending)
+    rescue Timeout::Error
+      abandon(name, "did not stop; abandoning it")
+    rescue StandardError => error
+      abandon(name, "had failed: #{(error.cause || error).full_message(highlight: false)}")
+    end
+
+    def abandon(name, reason)
+      config.logger.error("SolidJobs #{name} #{reason}")
+      @abandoned << name
+      nil
+    end
+
+    def monotonic_time
+      ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
     end
 
     def remote_signal
       config.redis_pool.call("RPOP", Keyspace.node_signals(identity))
     end
-
   end
 end

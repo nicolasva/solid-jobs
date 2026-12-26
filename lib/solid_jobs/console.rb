@@ -16,19 +16,25 @@ module SolidJobs
       load_configuration
       load_application
       apply_options
-      server = Conductor.new(config: SolidJobs.config).start
+      @server = Conductor.new(config: SolidJobs.config).start
       begin
         read_io, write_io = IO.pipe
         handlers = install_signal_handlers(write_io)
-        wait_for_shutdown(server, read_io)
+        wait_for_shutdown(@server, read_io)
       ensure
-        server.stop
+        @server.stop
       end
-      0
+      abandoned? ? 1 : 0
     ensure
       handlers&.each { |signal, handler| Signal.trap(signal, handler) }
       read_io&.close
       write_io&.close
+    end
+
+    # Has a part of the server not ended? Ruby then waits for it before the
+    # process ends, perhaps for ever.
+    def abandoned?
+      !@server.nil? && @server.abandoned.any?
     end
 
     def parse(arguments)

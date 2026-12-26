@@ -98,8 +98,9 @@ bundle exec solid-jobs --require ./config/environment \
   --concurrency 8 --channel critical,3 --channel default
 ```
 
-`TERM` and `INT` stop it. Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a job that
-starts threads can freeze its Engine. See "Ruby versions and Ractors" in
+`TERM` and `INT` stop it. It ends with status 0 once its jobs have ended, or with
+1 if a part of the server did not. Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a
+job that starts threads can freeze its Engine. See "Ruby versions and Ractors" in
 [docs/reliability.md](docs/reliability.md).
 
 ## Configuration
@@ -351,7 +352,9 @@ Guarantees (verified by `test/solid_engine_reliability_test.rb`, which uses real
   (`stale_reservation`) and ignored by the worker.
 - **Connection errors.** An error while claiming or settling does not stop the
   worker; an unsettled job is redelivered once its lease expires.
-- **Clean stop.** `stop` lets the active job finish and claims nothing new.
+- **Clean stop.** `stop` claims nothing new and lets the active job finish. One
+  that needs more than `shutdown_timeout` + 5 seconds is cut, and delivered again
+  once its lease has expired.
 - **Durability is a server setting.** With `durability = "memory"` (default) a
   server restart loses every job. With `"strict"` or `"balanced"` and a
   `data_dir`, confirmed jobs survive a SIGKILL of the server. The 60 s

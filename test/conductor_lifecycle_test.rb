@@ -100,6 +100,7 @@ class ConductorLifecycleTest < Minitest::Test
     assert_equal 1, results.sum { |result| result.fetch(:processed) }
     assert_equal 1, count(LastingJob::ENDED)
     assert_operator elapsed, :<, 4
+    assert_empty @server.abandoned
   end
 
   # The job in progress belongs to this server until it has ended.
@@ -132,8 +133,63 @@ class ConductorLifecycleTest < Minitest::Test
       elapsed = seconds { results = server.stop }
 
       assert_operator elapsed, :<, 4, "stop #{cycle}: #{@log.string.lines.last}"
+      assert_equal [], server.abandoned
       assert_equal 2, results.compact.size
     end
+  end
+
+  # Before 0.6.2, each of them had the whole time for itself, four times.
+  def test_all_components_have_the_same_deadline
+    server = SolidJobs::Conductor.new(config: @config, stop_grace: 0.2)
+    @config.shutdown_timeout = 0.3
+    deaf = Array.new(10) { Ractor.new { loop { break if Ractor.receive == :end } } }
+    assume_started(server, ractors: deaf.first(8), scheduler: deaf[8], heartbeat: deaf[9])
+
+    results = nil
+    elapsed = seconds { results = server.stop }
+
+    assert_operator elapsed, :<, 3
+    assert_equal [nil] * 8, results
+    components = [*Array.new(8) { |index| "processor #{index}" }, "scheduler", "heartbeat"]
+    assert_equal components, server.abandoned
+    components.each { |name| assert_includes @log.string, "SolidJobs #{name} did not stop; abandoning it" }
+    refute server.running?
+    error = assert_raises(SolidJobs::Error) { server.start }
+    assert_includes error.message, "processor 0"
+  ensure
+    deaf&.each { |ractor| ractor.send(:end) }
+  end
+
+  def test_an_engine_that_had_failed_does_not_keep_the_others_from_ending
+    failed = Ractor.new do
+      Thread.current.report_on_exception = false
+      raise ArgumentError, "broken Engine"
+    end
+    sound = Ractor.new { {processed: 1, failed: 0} if Ractor.receive == :stop }
+    heartbeat = Ractor.new { Ractor.receive }
+    server = SolidJobs::Conductor.new(config: @config)
+    wait_until(5) { !accepts_messages?(failed) }
+    assume_started(server, ractors: [failed, sound], heartbeat: heartbeat)
+
+    assert_equal [nil, {processed: 1, failed: 0}], server.stop
+    assert_equal ["processor 0"], server.abandoned
+    assert_match(/processor 0 had failed: .*broken Engine/, @log.string)
+    refute accepts_messages?(heartbeat), "the heartbeat goes on"
+  end
+
+  # Ruby waits for every Ractor before the process ends.
+  def test_the_command_ends_although_a_component_does_not
+    publish("EndlessJob")
+    start_command("--concurrency", "1", "--timeout", "0.2", env: {"STOP_GRACE" => "0.3"})
+    wait_until(20) { count("solid-jobs:lifecycle") == 1 }
+    # Unlike a signal, this request waits until the command can obey it.
+    SolidJobs::Node.new(@command.node_identity(@config.redis_pool), config: @config).request_control(:shutdown)
+    result = @command.wait(timeout: 15)
+
+    refute result.timed_out, "the process stays"
+    assert_equal 1, result.exitstatus, result.stderr
+    assert_includes result.stdout, "SolidJobs processor 0 did not stop; abandoning it"
+    assert_includes result.stdout, "the application has said goodbye"
   end
 
   private
@@ -143,6 +199,19 @@ class ConductorLifecycleTest < Minitest::Test
       *ruby, "-I", CliProcess::LIB, CliProcess::EXE, "--require", APPLICATION, *arguments,
       env: {"REDIS_URL" => redis}.merge(env),
     ).start
+  end
+
+  def assume_started(server, ractors:, heartbeat:, scheduler: nil)
+    {started: true, ractors: ractors, scheduler: scheduler, heartbeat: heartbeat}.each do |name, value|
+      server.instance_variable_set(:"@#{name}", value)
+    end
+  end
+
+  def accepts_messages?(ractor)
+    ractor.send(:nothing)
+    true
+  rescue Ractor::ClosedError
+    false
   end
 
   # The server reads this constant each time.

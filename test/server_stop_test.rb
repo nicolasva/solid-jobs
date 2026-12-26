@@ -4,8 +4,8 @@ require_relative "test_helper"
 require "stringio"
 
 class ServerStopTest < Minitest::Test
-  # A component whose listener never observes :stop must not hang shutdown:
-  # the server re-sends :stop a bounded number of times, then abandons it.
+  # A component that never obeys :stop must not hang the shutdown: the server
+  # waits until its deadline, then abandons it.
   def test_stop_is_bounded_when_a_component_ignores_stop
     log = StringIO.new
     config = SolidJobs::Blueprint.new(concurrency: 0)
@@ -25,7 +25,7 @@ class ServerStopTest < Minitest::Test
     assert_equal [], results
     refute server.running?
     assert_operator elapsed, :<, 3.0
-    assert_equal SolidJobs::Conductor::STOP_RESENDS, log.string.scan("re-sending :stop").size
+    assert_equal ["heartbeat"], server.abandoned
     assert_includes log.string, "heartbeat did not stop; abandoning it"
   ensure
     stuck&.send(:never)

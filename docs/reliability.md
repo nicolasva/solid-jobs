@@ -279,10 +279,23 @@ than `localhost` there.
 
 ## Bounded shutdown
 
-`Conductor#stop` never waits forever for a component. Each Ractor gets
-`shutdown_timeout + Conductor::STOP_GRACE` to return after `:stop`; the signal is
-re-sent up to `STOP_RESENDS` times before the component is abandoned with an
-error log.
+`Conductor#stop` tells all components to end at once, and returns when the last
+job has ended. A job has `shutdown_timeout` seconds; then it is interrupted and
+goes back to its channel. (With SolidEngine it is not interrupted: once the
+process is gone, its lease expires and it is delivered again.) The heartbeat
+ends last, so that no other server takes a job that still runs here.
+
+A component that has not ended `Conductor::STOP_GRACE` (5) seconds after
+`shutdown_timeout` is abandoned: an error is logged, and `Conductor#abandoned`
+contains its name. All components share this deadline; only the heartbeat may
+need up to five seconds more. Such a `Conductor` refuses to start again.
+
+The command `solid-jobs` then ends at once with status 1, after the `at_exit`
+handlers of the application. A program that runs a `Conductor` itself has to call
+`exit!` in this case: Ruby waits for all its Ractors before a process ends.
+
+If Ruby blocks the whole process, nothing in it can end it. Let a supervisor
+kill a process that outlives its timeout, as systemd, Docker and Kubernetes do.
 
 ## Configuration scope
 
