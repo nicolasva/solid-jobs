@@ -43,10 +43,6 @@ module SolidJobs
       result
     end
 
-    def busy?
-      @state_mutex.synchronize { @busy }
-    end
-
     # Raised under the lock that marks the end of a job, so that it cannot
     # reach the Engine between two jobs.
     def interrupt_current

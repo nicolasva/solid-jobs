@@ -242,17 +242,40 @@ that is aborted removes its node. The scheduler of a running server never takes
 back the tasks of its own node, even if its last beat has expired (a suspended
 process, a long outage of Redis).
 
-## Ruby 3.4 Ractor caveat
+## Ruby versions and Ractors
 
-Ruby 3.4's Ractor scheduler can deadlock the VM when a GC-triggered scheduler
-barrier runs while several Ractors exchange moved messages.
-`test/support/ractor_barrier_repro.rb` reproduces this without SolidJobs or
-Redis. Ruby 4.0.1 completes the equivalent reproducer.
+Run servers on Ruby 4.0.7 or later. Ruby 3.3 and 3.4 have defects that stop a
+Ractor, or the whole process, without any error. Ruby 4.0 no longer has them:
 
-Run multi-Ractor SolidJobs servers on Ruby >= 4.0. On Ruby 3.4, prefer one
-process per Engine (`concurrency: 1`). Conductor stress tests are skipped on
-Ruby versions affected by this runtime issue, and `Conductor#start` warns when it
-detects a multi-Ractor configuration there.
+- **A thread that ends can freeze its Ractor.** When another thread of the same
+  Ractor is ready at that moment, Ruby can mark it as running although nothing
+  runs it ([correction](https://github.com/ruby/ruby/commit/ef2bb61018)).
+- **A message sent with `move: true` can freeze the whole process.**
+  `test/support/ractor_barrier_repro.rb` shows this without SolidJobs or Redis.
+
+Up to 0.6.1, servers ran into the first one. The heartbeat could stand still after
+some minutes of work, since 0.5.0. A minute later its node looked dead, and the
+other servers ran its current jobs a second time: about one job out of a hundred,
+in a test of eight minutes with two servers. An Engine could miss the end of the
+server in the same way.
+
+Since 0.6.2, no Ractor of a server starts or ends a thread while it works, and
+each has a single thread at work (with SolidEngine, a second one wakes up now and
+then to extend the lease of a long job).
+
+**The code of the application can still freeze an Engine** on 3.3 and 3.4: a job
+or an instrumenter that starts threads (`Thread.new`, `Open3`, `Process.detach`).
+The node of a frozen Engine still looks alive, so its job only runs again once the
+server is gone. `Conductor#start` warns when several Engines run on such a Ruby.
+
+**Redis behind a host name.** Since Ruby 3.4, `Socket.tcp` starts threads to look
+up a host name. When Redis restarted, some Engines of 0.6.1 then stood still for
+good, on 3.4 and on 4.0. A server now sets `Socket.tcp_fast_fallback = false`
+when it starts. This holds for its whole process: a connection tries the
+addresses of a host one after the other, as it did before Ruby 3.4. It is not
+done on macOS, where some versions of Ruby could then not connect
+([bug 22223](https://bugs.ruby-lang.org/issues/22223)): use `127.0.0.1` rather
+than `localhost` there.
 
 ## Bounded shutdown
 
@@ -260,16 +283,6 @@ detects a multi-Ractor configuration there.
 `shutdown_timeout + Conductor::STOP_GRACE` to return after `:stop`; the signal is
 re-sent up to `STOP_RESENDS` times before the component is abandoned with an
 error log.
-
-**On Ruby 3.3 and 3.4, the process may then stay for ever.** An Engine that was
-working can miss every `:stop` there, and Ruby waits for all its Ractors before
-it exits. When the command `solid-jobs` was stopped in the middle of its jobs on
-3.3.12 and 3.4.4, its process stayed in 43 of 104 tests with two Engines, and in
-32 of 48 with five. It never did on 3.2.2 and 4.0.7 (144 tests). Such a process
-takes no more jobs, and these tests lost none and ran none twice.
-Recovery gives back a job that it still held, once the process is gone and its
-node has expired. Run servers on Ruby >= 4.0, or let a supervisor kill a process
-that outlives its timeout, as systemd, Docker and Kubernetes do.
 
 ## Configuration scope
 

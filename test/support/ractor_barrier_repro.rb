@@ -4,13 +4,14 @@
 # It does not use SolidJobs or Redis: one receiver Ractor plus four senders
 # exchanging `move: true` messages is enough to freeze the whole VM
 # (threads park in rb_ractor_sched_barrier_join) on Ruby 3.4.x, while
-# Ruby 4.0.x completes every iteration.
+# Ruby 4.0.x completes every iteration. Without `move: true`, so do 3.3 and 3.4:
+# the Ractors of SolidJobs have not moved their messages since 0.5.0.
 #
 #   ruby test/support/ractor_barrier_repro.rb secondary 30
 #   ruby test/support/ractor_barrier_repro.rb main 30
 #
-# "secondary" receives in a secondary thread (SolidJobs' heartbeat layout),
-# "main" receives in the Ractor's main thread; both deadlock on 3.4.
+# "secondary" receives in a secondary thread (SolidJobs' heartbeat layout until
+# 0.6.1), "main" receives in the Ractor's main thread; both deadlock on 3.4.
 
 $stdout.sync = true
 require "timeout"

@@ -33,6 +33,7 @@ module SolidJobs
       return start_backend_only if config.redis_channel_entries.empty?
 
       warn_ruby34_multi_ractor
+      connect_without_threads
       snapshot = Utilities.shareable_copy(
         config.ractor_snapshot.merge(started_at: @started_at),
       )
@@ -64,88 +65,7 @@ module SolidJobs
             end
             next :aborted
           end
-          messages = ::Queue.new
-          listener = Thread.new do
-            loop do
-              message = Ractor.receive
-              messages << message
-              break if message == :stop
-            end
-          end
-          quiet = false
-          stopping = false
-          work = {}
-          redis = {}
-          processed = failed = 0
-          next_beat = 0.0
-          until stopping
-            begin
-              until messages.empty?
-                case (message = messages.pop(true))
-                when :quiet
-                  quiet = true
-                  heartbeat.observe(quiet: true, work: work, redis: redis)
-                when :stop
-                  stopping = true
-                else
-                  event, *arguments = message
-                  case event
-                  when :work
-                    work[arguments[0].to_s] = arguments[1]
-                    heartbeat.observe_ractor(
-                      arguments[0],
-                      arguments[1],
-                      job_id: arguments[2],
-                      quiet: quiet,
-                    )
-                  when :done
-                    work.delete(arguments[0].to_s)
-                    heartbeat.observe_ractor(arguments[0], nil, quiet: quiet)
-                  when :stats
-                    processed += arguments[0]
-                    failed += arguments[1]
-                  when :redis
-                    redis[arguments[0].to_s] = arguments[1]
-                    heartbeat.observe_redis(arguments[0], arguments[1])
-                  end
-                end
-              end
-            rescue ThreadError
-              nil
-            end
-            now = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-            if now >= next_beat
-              begin
-                heartbeat.beat(
-                  quiet: quiet,
-                  work: work,
-                  processed: processed,
-                  failed: failed,
-                  redis: redis,
-                )
-                processed = failed = 0
-              rescue SolidRedis::Error => error
-                local_config.logger.warn("Redis heartbeat failed, retrying: #{error.class}: #{error.message}")
-              end
-              next_beat = now + SolidJobs::Heartbeat::INTERVAL
-            end
-            sleep 0.05 unless stopping
-          end
-          begin
-            heartbeat.observe(quiet: quiet, work: work, redis: redis, phase: :stopping)
-            heartbeat.beat(
-              quiet: quiet,
-              work: work,
-              processed: processed,
-              failed: failed,
-              redis: redis,
-              phase: :stopped,
-            )
-            heartbeat.cleanup
-          rescue SolidRedis::Error => error
-            local_config.logger.warn("Redis heartbeat cleanup failed: #{error.class}: #{error.message}")
-          end
-          listener.join
+          heartbeat.run
           :stopped
         ensure
           local_config&.close
@@ -178,15 +98,12 @@ module SolidJobs
                 control << command
                 next unless command == :stop
 
-                if processor.busy?
-                  sleep settings.fetch(:shutdown_timeout)
-                  processor.interrupt_current
-                end
-                break
+                sleep settings.fetch(:shutdown_timeout)
+                processor.interrupt_current
               end
             end
             result = processor.run(control: control)
-            listener.join
+            SolidJobs::RactorSupport.end_thread(listener)
             result
           ensure
             local_config&.close
@@ -209,12 +126,9 @@ module SolidJobs
           end
           next :aborted unless started
           control = ::Queue.new
-          listener = Thread.new do
-            command = Ractor.receive
-            control << command
-          end
+          listener = Thread.new { loop { control << Ractor.receive } }
           scheduler.run(stop: -> { !control.empty? })
-          listener.join
+          SolidJobs::RactorSupport.end_thread(listener)
           :stopped
         ensure
           local_config&.close
@@ -288,6 +202,17 @@ module SolidJobs
 
     private
 
+    # Since Ruby 3.4, Socket.tcp looks a host name up in threads, see
+    # RactorSupport: after a restart of Redis, some Engines, or the whole server,
+    # would stand still. This switch is one for the whole process. Not on macOS:
+    # there, a Ruby without the correction of https://bugs.ruby-lang.org/issues/22223
+    # would take an address that refuses the connection for a good one.
+    def connect_without_threads
+      return if RUBY_PLATFORM.include?("darwin") || !Socket.respond_to?(:tcp_fast_fallback=)
+
+      Socket.tcp_fast_fallback = false
+    end
+
     # Channels routed to a non-Redis backend run in Ractors (one client each)
     # or, with execution_mode = :thread, in threads of this process.
     def start_backend_workers
@@ -336,13 +261,7 @@ module SolidJobs
               next :aborted unless started
 
               control = ::Queue.new
-              Thread.new do
-                loop do
-                  command = Ractor.receive
-                  control << command
-                  break if command == :stop
-                end
-              end
+              listener = Thread.new { loop { control << Ractor.receive } }
               state = {stop: false, paused: false}
               drain = lambda do
                 until control.empty?
@@ -353,6 +272,7 @@ module SolidJobs
                 end
               end
               worker.run(stop: -> { drain.call; state[:stop] }, paused: -> { state[:paused] })
+              SolidJobs::RactorSupport.end_thread(listener)
               {processed: worker.processed, failed: worker.failed}
             ensure
               local_config&.close

@@ -7,6 +7,7 @@ module SolidJobs
   class Heartbeat
     INTERVAL = 5
     TTL = 60
+    PAUSE = 0.05
 
     def initialize(config, identity:, started_at:, concurrency:, observations: Observations.new)
       @config = config
@@ -14,6 +15,25 @@ module SolidJobs
       @started_at = started_at
       @concurrency = concurrency
       @observations = observations
+    end
+
+    # The life of the heartbeat Ractor. It reads the messages of the other Ractors
+    # in rounds and beats every INTERVAL seconds, also in the middle of a long
+    # round. One thread does everything: with a second one that receives the
+    # messages, a busy server can stand still on Ruby 3.3 and 3.4, see
+    # docs/reliability.md.
+    def run
+      @quiet = false
+      @work = {}
+      @redis = {}
+      @processed = @failed = 0
+      write
+      Ractor.current.send(:pause)
+      until (message = Ractor.receive) == :stop
+        message == :pause ? pause : record(*message)
+        write if monotonic_time >= @next_beat
+      end
+      finish
     end
 
     # A starting server writes a +silent+ beat, without observations: the
@@ -115,6 +135,55 @@ module SolidJobs
       end
     ensure
       @config.close
+    end
+
+    private
+
+    # The mailbox always contains one :pause, which ends the round. So the
+    # heartbeat never waits for a message, and does not wake up for each job.
+    def pause
+      sleep PAUSE
+      Ractor.current.send(:pause)
+    end
+
+    def record(event, *arguments)
+      case event
+      when :quiet
+        @quiet = true
+        observe(quiet: true, work: @work, redis: @redis)
+      when :work
+        @work[arguments[0].to_s] = arguments[1]
+        observe_ractor(arguments[0], arguments[1], job_id: arguments[2], quiet: @quiet)
+      when :done
+        @work.delete(arguments[0].to_s)
+        observe_ractor(arguments[0], nil, quiet: @quiet)
+      when :stats
+        @processed += arguments[0]
+        @failed += arguments[1]
+      when :redis
+        @redis[arguments[0].to_s] = arguments[1]
+        observe_redis(arguments[0], arguments[1])
+      end
+    end
+
+    def write
+      @next_beat = monotonic_time + INTERVAL
+      beat(quiet: @quiet, work: @work, processed: @processed, failed: @failed, redis: @redis)
+      @processed = @failed = 0
+    rescue SolidRedis::Error => error
+      @config.logger.warn("Redis heartbeat failed, retrying: #{error.class}: #{error.message}")
+    end
+
+    def finish
+      observe(quiet: @quiet, work: @work, redis: @redis, phase: :stopping)
+      beat(quiet: @quiet, work: @work, processed: @processed, failed: @failed, redis: @redis, phase: :stopped)
+      cleanup
+    rescue SolidRedis::Error => error
+      @config.logger.warn("Redis heartbeat cleanup failed: #{error.class}: #{error.message}")
+    end
+
+    def monotonic_time
+      ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
     end
   end
 end

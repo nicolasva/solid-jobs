@@ -20,6 +20,7 @@ module SolidJobs
         @processed = 0
         @failed = 0
         @cursor = 0
+        @lease = Mutex.new
       end
 
       def run(stop:, paused: -> { false })
@@ -38,6 +39,7 @@ module SolidJobs
         end
         self
       ensure
+        RactorSupport.end_thread(@keeper) if @keeper
         @backend.close
       end
 
@@ -64,7 +66,7 @@ module SolidJobs
         Instrumentation.emit(@config, :reserved, envelope, **attributes)
         Instrumentation.emit(@config, :started, envelope, **attributes)
         started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-        keepalive = start_keepalive(claim)
+        hold(claim)
         begin
           @executor.execute(envelope)
         rescue ExecutionHalt
@@ -83,7 +85,7 @@ module SolidJobs
           @processed += 1
         end
       ensure
-        stop_keepalive(keepalive)
+        hold(nil)
       end
 
       # Mirrors FailurePolicy: retry with backoff while allowed, then discard.
@@ -136,30 +138,28 @@ module SolidJobs
         @config.logger.warn("SolidJobs settlement failed, job will be redelivered: #{claim.id} #{error.class}: #{error.message}")
       end
 
-      def start_keepalive(claim)
+      # The claim whose lease must not expire, nil between two jobs. Waits for an extension
+      # that is on its way.
+      def hold(claim)
         return unless @backend.supports?(:lease_extension)
 
+        @keeper ||= keep_leases
+        @lease.synchronize { @held = claim }
+      end
+
+      # One thread for all the jobs of this worker, see RactorSupport.
+      def keep_leases
         interval = @backend.lease_ms / 3000.0
-        done = Queue.new
-        thread = Thread.new do
-          until done.pop(timeout: interval)
-            begin
-              @backend.extend_lease(claim)
+        Thread.new do
+          loop do
+            sleep interval
+            @lease.synchronize do
+              @backend.extend_lease(@held) if @held
             rescue StandardError
-              break
+              @held = nil
             end
           end
         end
-        [thread, done]
-      end
-
-      # Joined rather than killed: a killed thread could leave an unread reply on the socket.
-      def stop_keepalive(keepalive)
-        return unless keepalive
-
-        thread, done = keepalive
-        done << true
-        thread.join
       end
     end
   end

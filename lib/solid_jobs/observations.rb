@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "open3"
 require "socket"
 
 module SolidJobs
@@ -168,10 +167,9 @@ module SolidJobs
     end
 
     def read_rss
-      stdout, stderr, status = Open3.capture3("ps", "-o", "rss=", "-p", Process.pid.to_s)
-      raise "ps failed: #{stderr.strip}" unless status.success?
-
-      Integer(stdout.strip) * 1024
+      # Open3 starts threads, see RactorSupport.
+      output = IO.popen(["ps", "-o", "rss=", "-p", Process.pid.to_s], err: File::NULL, &:read)
+      Integer(output.strip) * 1024
     end
   end
 end
