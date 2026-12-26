@@ -57,7 +57,7 @@ class ConductorLifecycleTest < Minitest::Test
   # except on Linux once the server has turned that off.
   REDIS_HOST = RUBY_PLATFORM.include?("darwin") ? "127.0.0.1" : "localhost"
 
-  def test_the_ractors_of_a_working_server_start_no_thread
+  def test_the_ractors_of_a_working_server_start_no_thread_and_wait_with_select
     200.times { publish("LifecycleJob", 0.02) }
     spy = Tempfile.new("solid-jobs-ractors-")
     start_command(

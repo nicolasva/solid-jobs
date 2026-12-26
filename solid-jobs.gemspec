@@ -31,6 +31,9 @@ Gem::Specification.new do |spec|
   spec.add_dependency "callback-collection", "~> 0.2"
   spec.add_dependency "logger", ">= 1.7"
   spec.add_dependency "solid-redis", "~> 1.0", ">= 1.0.14"
+  # solid-redis reads the replies of Redis with this gem. Before 0.1.7, that could
+  # freeze a server on Ruby 3.3.
+  spec.add_dependency "solid-resp-ractor", "~> 0.1", ">= 0.1.7"
 
   spec.add_development_dependency "minitest", ">= 5", "< 7"
   spec.add_development_dependency "rake", "~> 13.0"

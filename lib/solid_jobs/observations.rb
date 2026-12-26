@@ -167,9 +167,10 @@ module SolidJobs
     end
 
     def read_rss
-      # Open3 starts threads, see RactorSupport.
-      output = IO.popen(["ps", "-o", "rss=", "-p", Process.pid.to_s], err: File::NULL, &:read)
-      Integer(output.strip) * 1024
+      # Not with Open3, which starts threads: see RactorSupport.
+      IO.popen(["ps", "-o", "rss=", "-p", Process.pid.to_s], err: File::NULL) do |ps|
+        Integer(RactorSupport.read(ps, 64).strip) * 1024
+      end
     end
   end
 end

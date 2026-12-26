@@ -1,11 +1,18 @@
 # frozen_string_literal: true
 
 module SolidJobs
-  # A Ractor of the server starts and ends no thread while it works. On Ruby 3.3
-  # and 3.4, a thread that ends can take the next one of its Ractor with it:
-  # Ruby marks that one as running, but no native thread runs it, and the Ractor
-  # stands still for ever (corrected in Ruby 4.0,
-  # https://github.com/ruby/ruby/commit/ef2bb61018).
+  # What a Ractor of the server avoids while it works, because of two defects
+  # that Ruby 4.0 has corrected:
+  #
+  # - Starting and ending threads. On Ruby 3.3 and 3.4, a thread that ends can
+  #   take the next one of its Ractor with it: Ruby marks that one as running,
+  #   but no native thread runs it, and the Ractor stands still for ever
+  #   (https://github.com/ruby/ruby/commit/ef2bb61018).
+  # - Waiting for a socket or a pipe without IO.select. When the answer comes at
+  #   the very moment when the thread falls asleep, Ruby counts it as running
+  #   twice, and the whole process stands still. IO#wait_readable has this risk
+  #   on Ruby 3.3, a read that has to wait has it on 3.4
+  #   (https://github.com/ruby/ruby/commit/8d8159e7d8). Hence #write and #read.
   module RactorSupport
     module_function
 
@@ -19,6 +26,28 @@ module SolidJobs
     def end_thread(thread)
       thread.kill
       sleep 0.05 while thread.alive?
+    end
+
+    def write(io, data)
+      until data.empty?
+        written = io.write_nonblock(data, exception: false)
+        if written == :wait_writable
+          IO.select(nil, [io])
+        else
+          data = data.byteslice(written..)
+        end
+      end
+    end
+
+    # The next bytes, +count+ at most, or nil at the end of the stream. The block
+    # raises the error of the caller when nothing comes within +timeout+ seconds.
+    def read(io, count, timeout = nil)
+      loop do
+        chunk = io.read_nonblock(count, exception: false)
+        return chunk unless chunk == :wait_readable
+
+        yield unless IO.select([io], nil, nil, timeout)
+      end
     end
   end
 end

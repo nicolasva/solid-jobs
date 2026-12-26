@@ -30,14 +30,12 @@ class SolidJobsGenericExecutor
     started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
 
     response = UNIXSocket.open(format(SOCKET_PATH, worker_id)) do |socket|
-      socket.write("#{payload}\n")
+      SolidJobs::RactorSupport.write(socket, "#{payload}\n")
       socket.close_write
-      unless socket.wait_readable(TIMEOUT)
+      read_line(socket) do
         status = "timeout"
         raise TimeoutError, "Warm worker #{worker_id} did not answer within #{TIMEOUT}s"
       end
-
-      socket.gets
     end
     raise RemoteError, "Warm worker #{worker_id} closed the connection without answering" if response.nil?
 
@@ -60,5 +58,19 @@ class SolidJobsGenericExecutor
       status: status,
       duration: ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started,
     )
+  end
+
+  private
+
+  # IO#gets, without the waits that SolidJobs::RactorSupport avoids.
+  def read_line(socket, &timeout)
+    line = "".b
+    until line.end_with?("\n")
+      chunk = SolidJobs::RactorSupport.read(socket, 65_536, TIMEOUT, &timeout)
+      break unless chunk
+
+      line << chunk
+    end
+    line.force_encoding(Encoding::UTF_8) unless line.empty?
   end
 end

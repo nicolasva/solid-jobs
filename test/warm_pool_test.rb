@@ -102,6 +102,19 @@ class WarmPoolTest < Minitest::Test
     assert_equal 1, WarmPlainJob.captured.size
   end
 
+  def with_timeout(seconds)
+    timeout = SolidJobsGenericExecutor::TIMEOUT
+    replace_timeout(seconds)
+    yield
+  ensure
+    replace_timeout(timeout)
+  end
+
+  def replace_timeout(seconds)
+    SolidJobsGenericExecutor.send(:remove_const, :TIMEOUT)
+    SolidJobsGenericExecutor.const_set(:TIMEOUT, seconds)
+  end
+
   def raw_request(line)
     UNIXSocket.open(format(SolidJobsGenericExecutor::SOCKET_PATH, WORKER_ID)) do |socket|
       socket.write(line)
@@ -145,6 +158,55 @@ class WarmPoolTest < Minitest::Test
     reply = raw_request(JSON.generate("target_class" => "WarmEchoJob", "arguments" => [1]) + "\n")
 
     assert_equal({ "status" => "ok", "result" => [1] }, reply)
+  end
+
+  # See SolidJobs::RactorSupport: this runs in an Engine, where other ways to wait
+  # can stop the whole process on Ruby 3.3 and 3.4.
+  def test_a_call_only_waits_with_select
+    UNIXSocket.define_singleton_method(:open) do |path, &block|
+      super(path) do |socket|
+        %i[gets read readpartial write wait wait_readable wait_writable].each do |name|
+          socket.define_singleton_method(name) { |*| raise "the executor uses ##{name}" }
+        end
+        block.call(socket)
+      end
+    end
+
+    assert_kind_of Integer, call("WarmSlowJob", 0.1)
+  ensure
+    UNIXSocket.singleton_class.remove_method(:open)
+  end
+
+  def test_a_worker_that_does_not_answer
+    deaf = "deaf#{Process.pid}"
+    path = format(SolidJobsGenericExecutor::SOCKET_PATH, deaf)
+    server = UNIXServer.new(path)
+
+    with_timeout(0.1) do
+      error = assert_raises(SolidJobsGenericExecutor::TimeoutError) { @executor.execute_task(deaf, "WarmEchoJob", []) }
+      assert_equal "Warm worker #{deaf} did not answer within 0.1s", error.message
+    end
+  ensure
+    server&.close
+    File.delete(path) if path && File.exist?(path)
+  end
+
+  def test_a_worker_that_ends_without_an_answer
+    lost = "lost#{Process.pid}"
+    path = format(SolidJobsGenericExecutor::SOCKET_PATH, lost)
+    server = UNIXServer.new(path)
+    worker = Thread.new do
+      socket = server.accept
+      socket.gets
+      socket.close
+    end
+
+    error = assert_raises(SolidJobsGenericExecutor::RemoteError) { @executor.execute_task(lost, "WarmEchoJob", []) }
+    assert_equal "Warm worker #{lost} closed the connection without answering", error.message
+  ensure
+    worker&.join
+    server&.close
+    File.delete(path) if path && File.exist?(path)
   end
 
   def test_missing_worker_socket_raises

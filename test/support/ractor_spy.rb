@@ -19,9 +19,13 @@ module RactorSpy
 
   def self.report(name, callers)
     return if Ractor.current == Ractor.main
+    # Socket.tcp, with which SolidRedis connects, waits in this way.
+    return if name == :wait_writable && callers.first.include?("/socket.rb:")
 
     File.write(ENV.fetch("RACTOR_SPY"), "#{name}: #{callers.join(" < ")}\n", mode: "a")
   end
 
   watch(Thread.singleton_class, :new)
+  watch(IO, :gets, :read, :readpartial) if RUBY_VERSION.start_with?("3.3.", "3.4.")
+  watch(IO, :wait, :wait_readable, :wait_writable) if RUBY_VERSION.start_with?("3.3.")
 end

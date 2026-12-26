@@ -15,7 +15,7 @@ class SolidEngineConnectionTest < Minitest::Test
   Engine = SolidJobs::Backends::SolidEngine
 
   class FakeServer
-    attr_reader :port, :connections, :closed, :requests
+    attr_reader :port, :connections, :closed, :requests, :sizes
 
     def initialize
       @server = TCPServer.new("127.0.0.1", 0)
@@ -23,6 +23,7 @@ class SolidEngineConnectionTest < Minitest::Test
       @connections = 0
       @closed = Queue.new
       @requests = Queue.new
+      @sizes = Queue.new
       @replies = Queue.new
       @thread = Thread.new do
         loop do
@@ -59,6 +60,7 @@ class SolidEngineConnectionTest < Minitest::Test
         _magic, _version, type, _flags, id, length = header.unpack("L<CCS<Q<L<")
         socket.read(length + 4)
         @requests << type
+        @sizes << length
         delay, bytes = @replies.empty? ? [0, nil] : @replies.pop
         sleep delay
         socket.write(bytes ? bytes.call(type, id) : self.class.frame(type | Engine::RESPONSE_BIT, id))
@@ -169,6 +171,43 @@ class SolidEngineConnectionTest < Minitest::Test
 
     error = assert_raises(Engine::Error) { @engine.cancel(SecureRandom.uuid) }
     assert_equal :not_found, error.code
+    assert @engine.ping
+    assert_equal 1, @server.connections
+  end
+
+  # Neither side reads or writes everything at once.
+  def test_a_large_request_and_a_reply_in_pieces
+    @server.answer_next(0.2) { |type, id| FakeServer.frame(type | Engine::RESPONSE_BIT, id, "x" * 3) }
+    body = "a" * (4 * 1024 * 1024)
+    type, reply = @engine.send(:call, Engine::PING, body)
+
+    assert_equal Engine::PING | Engine::RESPONSE_BIT, type
+    assert_equal "xxx", reply
+    assert_equal body.bytesize, @server.sizes.pop
+    assert @engine.ping
+    assert_equal 1, @server.connections
+  end
+
+  def test_a_reply_that_does_not_come_ends_the_connection
+    @engine = Engine.new(url: "tcp://127.0.0.1:#{@server.port}", timeout: 0.1)
+    @server.answer_next(0.3)
+
+    error = assert_raises(Engine::ProtocolError) { @engine.cancel(SecureRandom.uuid) }
+    assert_equal "read timeout", error.message
+    assert @engine.ping
+    assert_equal 2, @server.connections
+  end
+
+  # See SolidJobs::RactorSupport: on Ruby 3.3, other ways to wait can stop the
+  # whole process.
+  def test_a_call_only_waits_with_select
+    @engine.ping
+    socket = @engine.instance_variable_get(:@socket)
+    %i[read readpartial gets write wait wait_readable wait_writable].each do |name|
+      socket.define_singleton_method(name) { |*| raise "the client uses ##{name}" }
+    end
+    @server.answer_next(0.1)
+
     assert @engine.ping
     assert_equal 1, @server.connections
   end

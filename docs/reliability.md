@@ -244,29 +244,40 @@ process, a long outage of Redis).
 
 ## Ruby versions and Ractors
 
-Run servers on Ruby 4.0.7 or later. Ruby 3.3 and 3.4 have defects that stop a
-Ractor, or the whole process, without any error. Ruby 4.0 no longer has them:
+Run servers on Ruby 4.0.7 or later. Ruby 3.3 and 3.4 have three defects that stop
+a Ractor, or the whole process, without any error. Ruby 4.0 no longer has them:
 
 - **A thread that ends can freeze its Ractor.** When another thread of the same
   Ractor is ready at that moment, Ruby can mark it as running although nothing
   runs it ([correction](https://github.com/ruby/ruby/commit/ef2bb61018)).
+- **A thread that waits for a socket can freeze the whole process.** When the
+  answer comes at the very moment when this thread falls asleep, Ruby can count
+  it as running twice
+  ([correction](https://github.com/ruby/ruby/commit/8d8159e7d8)). On 3.3, this
+  concerns `IO#wait_readable` and `IO#wait_writable`; on 3.4, a read that waits
+  without a time limit, such as `IO#gets`. `IO.select` does not have this risk.
 - **A message sent with `move: true` can freeze the whole process.**
   `test/support/ractor_barrier_repro.rb` shows this without SolidJobs or Redis.
 
-Up to 0.6.1, servers ran into the first one. The heartbeat could stand still after
-some minutes of work, since 0.5.0. A minute later its node looked dead, and the
-other servers ran its current jobs a second time: about one job out of a hundred,
-in a test of eight minutes with two servers. An Engine could miss the end of the
-server in the same way.
+Up to 0.6.1, servers ran into the first two. The heartbeat could stand still after
+some minutes of work, since 0.5.0; on 3.3, the whole server could too. A minute
+later its node looked dead, and the other servers ran its current jobs a second
+time: about one job out of a hundred, in a test of eight minutes with two servers.
+An Engine could miss the end of the server in the same way.
 
 Since 0.6.2, no Ractor of a server starts or ends a thread while it works, and
 each has a single thread at work (with SolidEngine, a second one wakes up now and
-then to extend the lease of a long job).
+then to extend the lease of a long job). They wait for the replies of Redis,
+SolidEngine and the warm workers in a way that is safe on each Ruby, which needs
+`solid-resp-ractor` 0.1.7. One dangerous wait is left on 3.3, when a connection is
+opened.
 
-**The code of the application can still freeze an Engine** on 3.3 and 3.4: a job
-or an instrumenter that starts threads (`Thread.new`, `Open3`, `Process.detach`).
-The node of a frozen Engine still looks alive, so its job only runs again once the
-server is gone. `Conductor#start` warns when several Engines run on such a Ruby.
+**The code of the application can still freeze an Engine, or the whole server**,
+on 3.3 and 3.4: a job or an instrumenter that starts threads (`Thread.new`,
+`Open3`, `Process.detach`), or that waits for the network in a dangerous way, as
+`Net::HTTP` does on 3.3. The node of a frozen Engine still looks alive, so its job
+only runs again once the server is gone. `Conductor#start` warns when several
+Engines run on such a Ruby.
 
 **Redis behind a host name.** Since Ruby 3.4, `Socket.tcp` starts threads to look
 up a host name. When Redis restarted, some Engines of 0.6.1 then stood still for

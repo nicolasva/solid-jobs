@@ -263,7 +263,7 @@ module SolidJobs
       def write_frame(socket, type, request_id, body)
         header = [MAGIC, VERSION, type, 0, request_id, body.bytesize].pack("L<CCS<Q<L<")
         crc = Zlib.crc32(body, Zlib.crc32(header))
-        socket.write(header + body + [crc].pack("L<"))
+        RactorSupport.write(socket, header + body + [crc].pack("L<"))
       end
 
       def read_response(socket, request_type, request_id, timeout)
@@ -289,11 +289,10 @@ module SolidJobs
       def read_exact(socket, count, timeout)
         data = "".b
         while data.bytesize < count
-          raise ProtocolError, "read timeout" unless socket.wait_readable(timeout)
-
-          chunk = socket.read_nonblock(count - data.bytesize, exception: false)
+          chunk = RactorSupport.read(socket, count - data.bytesize, timeout) { raise ProtocolError, "read timeout" }
           raise EOFError if chunk.nil?
-          data << chunk unless chunk == :wait_readable
+
+          data << chunk
         end
         data
       end

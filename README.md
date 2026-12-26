@@ -100,7 +100,8 @@ bundle exec solid-jobs --require ./config/environment \
 
 `TERM` and `INT` stop it. It ends with status 0 once its jobs have ended, or with
 1 if a part of the server did not. Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a
-job that starts threads can freeze its Engine. See "Ruby versions and Ractors" in
+job that starts threads or waits for the network can freeze its Engine, or the
+whole server. See "Ruby versions and Ractors" in
 [docs/reliability.md](docs/reliability.md).
 
 ## Configuration
