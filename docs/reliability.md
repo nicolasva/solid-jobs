@@ -63,14 +63,15 @@ stolen.
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
 
-Known gaps of 0.6.2, which older versions have as well, reproduced by an audit
+Known gaps of 0.7.0, which older versions have as well, reproduced by an audit
 (`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and to be closed by later
 versions:
 
 - a malformed READY or claimed payload is destroyed by reservation or
   Recovery (C02, R04a);
-- a replayed reservation can leave a task in a live node's claimed list,
-  where nothing recovers it (RR1);
+- a reservation that Redis only runs once the Engine has given up waiting for
+  its reply can leave tasks in a live node's claimed list, where nothing
+  recovers them (N-07);
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
 - Recovery can erase a reservation made by a node it wrongly judged dead
@@ -79,6 +80,29 @@ versions:
   `message` method raises, stops the Engine while its claim is kept (R02c);
 - a channel routed to a named Redis backend with its own `url:` receives
   tasks that no Engine consumes (B01).
+
+## When the reply of Redis is lost
+
+A connection can break, or a timeout end, once a write has left. Nobody can then
+tell whether Redis has run it. Since 0.7.0, which requires `solid-redis` 2.0, it
+is not sent again unless it is safe to repeat. It raises
+`SolidRedis::ConnectionError`, or its subclass `TimeoutError`, and the
+`outcome_unknown?` of this error is true.
+
+- **`enqueue` and its variants**: the task may be stored. Enqueuing it again can
+  run it twice, giving up can lose it: only the application knows which is worse.
+- **The writes of the application**, through `SolidJobs.redis` or
+  `SolidJobs.redis_pool`: inside a task, the error is a failure like any other,
+  and the task is retried according to its options. Send a write that may run
+  twice with `idempotent_call`: it is sent again, as all of them were before.
+- **SolidJobs itself** only sends again what it can repeat without harm: the
+  completion of a task, its requeue, its retry, its promotion. It never repeats a
+  reservation. The Engine looks at its own claimed list instead, and finds the
+  task that Redis has reserved for it.
+
+Up to 0.6.2, every write was sent again. A task could be stored twice without an
+error, and an Engine could reserve two tasks and forget the first one until its
+node ended.
 
 ## Settling a task
 
@@ -131,9 +155,9 @@ leaves its set without reaching READY, and a late call cannot move an
 identical member that was scheduled again for later. Publication interceptors
 are not run again (they ran when the task was first published).
 
-**Lost replies and replays.** SolidRedis replays a command after a connection
-error, and a reply can be lost after the script ran. Promotion handles both
-without a blind retry:
+**Lost replies and replays.** SolidRedis sends a promotion again after a
+connection error, because SolidJobs declares it safe to repeat, and a reply can
+be lost after the script ran. Promotion handles both without a blind retry:
 
 - Each call carries a random owner token, stored in the task's publication
   barrier (`solid_jobs:publication:<id>`) by the same script that moves the

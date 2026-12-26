@@ -92,12 +92,7 @@ class RedisFailureTest < Minitest::Test
     @direct.call("FLUSHDB")
     @proxy = RedisFaultProxy.new(@redis_config.server_url).start
     @log = StringIO.new
-    @config = SolidJobs::Blueprint.new(
-      redis: SolidRedis::Config.new(url: @proxy.url, timeout: 0.5, reconnect_attempts: 0), concurrency: 1,
-    )
-    @config.logger = Logger.new(@log)
-    @config.shutdown_timeout = 0.1
-    SolidJobs.use_config(@config)
+    configure(reconnect_attempts: 0)
     @control = Queue.new
   end
 
@@ -405,6 +400,34 @@ class RedisFailureTest < Minitest::Test
     assert_equal %w[HLEN INCRBY], plain.uniq.sort
   end
 
+  # --- What SolidRedis 2.0 no longer sends again ----------------------------
+
+  # SolidRedis 1.0 published the job a second time, and the caller was told
+  # nothing.
+  def test_a_lost_reply_to_a_publication_raises_and_stores_the_job_once
+    configure(reconnect_attempts: 1)
+    @proxy.drop_next_response_for!("LPUSH")
+
+    error = assert_raises(SolidRedis::ConnectionError) { publish("CountedJob") }
+
+    refute @proxy.drop_pending?
+    assert_predicate error, :outcome_unknown?
+    assert_equal 1, ready.size
+  end
+
+  # With SolidRedis 1.0, the Engine took a second job, and nobody ran the first
+  # one before the end of the server.
+  def test_a_lost_reply_to_a_reservation_leaves_no_job_behind
+    configure(reconnect_attempts: 1)
+    3.times { publish("CountedJob") }
+    @proxy.drop_next_response_for_argument!(@direct.call("SCRIPT", "LOAD", SolidJobs::Claim::RESERVE))
+    start_engine
+    wait_until { runs == 3 && settled? }
+
+    assert_equal({processed: 3, failed: 0}, stop_engine)
+    refute @proxy.drop_pending?
+  end
+
   # --- J4: the replies of a publication -------------------------------------
 
   def test_a_publication_with_the_replies_of_another_request_is_not_a_success
@@ -433,7 +456,7 @@ class RedisFailureTest < Minitest::Test
   # again. The barrier expires by itself.
   def test_a_publication_is_a_success_whatever_happens_to_the_release_of_its_barrier
     failure = nil
-    %i[call idempotent_call].each do |name| # the second one exists with the next retry rules
+    %i[call idempotent_call].each do |name|
       @config.redis_pool.define_singleton_method(name) { |*| raise failure, "release refused" }
     end
     [SolidRedis::ConnectionError, SolidRedis::CommandError, SolidRedis::ProtocolError, SolidRedis::ClosedError].each do |error|
@@ -446,6 +469,16 @@ class RedisFailureTest < Minitest::Test
   end
 
   private
+
+  def configure(reconnect_attempts:)
+    @config&.close
+    @config = SolidJobs::Blueprint.new(
+      redis: SolidRedis::Config.new(url: @proxy.url, timeout: 0.5, reconnect_attempts: reconnect_attempts), concurrency: 1,
+    )
+    @config.logger = Logger.new(@log)
+    @config.shutdown_timeout = 0.1
+    SolidJobs.use_config(@config)
+  end
 
   def publish(task, *arguments, max_failures: 0)
     SolidJobs::Publisher.new(config: @config).publish(

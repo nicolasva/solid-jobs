@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.7.0] - 2026-12-26
+
+Read the first point before you upgrade: when the reply of Redis is lost, `enqueue`
+now raises an error, although the job may be stored.
+
+### Changed
+
+- **Require `solid-redis` 2.0, which no longer sends a write again when its reply is
+  lost.** Redis may already have run it. The call raises `SolidRedis::ConnectionError`,
+  or its subclass `TimeoutError`, and the `outcome_unknown?` of this error is true. This
+  concerns `enqueue` and its variants, and the writes of your own code through
+  `SolidJobs.redis` and `SolidJobs.redis_pool`. Send a write that may run twice with
+  `idempotent_call`. See "When the reply of Redis is lost" in `docs/reliability.md`.
+- If your application uses `solid-redis` directly, or another gem that requires 1.x,
+  they have to accept 2.0 as well.
+
+### Fixed
+
+- A job is no longer stored twice, and then run twice, when the reply to its
+  publication is lost.
+- A job no longer stays behind when the reply to its reservation is lost. The Engine
+  took another one, and the first only ran once the server had ended.
+
 ## [0.6.2] - 2026-12-26
 
 Upgrade servers that run on Ruby 3.3 or 3.4 without delay: with 0.5.0 to 0.6.1,

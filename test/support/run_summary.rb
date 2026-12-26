@@ -36,7 +36,7 @@ module Minitest
       @io.puts "  seed: #{@seed}"
       @io.puts "  ruby: #{RUBY_DESCRIPTION}"
       @io.puts "  redis-server: #{redis_server}"
-      @io.puts "  solid-redis: #{solid_redis}"
+      @io.puts "  solid-redis: #{SolidRedis::VERSION}"
       @io.puts "  SOLID_ENGINE_BIN: #{solid_engine_bin}"
       @io.puts "  Ractors still alive: #{Ractor.count - 1}"
       @io.puts "  skipped tests: #{@skipped.size}"
@@ -62,11 +62,6 @@ module Minitest
       version || "unknown version"
     rescue SystemCallError
       "not found"
-    end
-
-    def solid_redis
-      rules = "simulated retry rules of the next version" if defined?(SolidRedis::NextRetryRules)
-      [SolidRedis::VERSION, rules].compact.join(", ")
     end
 
     def solid_engine_bin
