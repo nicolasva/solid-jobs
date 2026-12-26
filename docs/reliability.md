@@ -63,7 +63,7 @@ stolen.
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
 
-Known gaps of 0.6.1, which 0.6.0 has as well, reproduced by an audit
+Known gaps of 0.6.2, which older versions have as well, reproduced by an audit
 (`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and to be closed by later
 versions:
 

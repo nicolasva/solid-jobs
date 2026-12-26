@@ -2,6 +2,63 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.2] - 2026-12-26
+
+Upgrade servers that run on Ruby 3.3 or 3.4 without delay: with 0.5.0 to 0.6.1,
+they can run jobs twice in normal operation. On Ruby 3.4 and 4.0, servers can also
+lose Engines when Redis restarts.
+
+Ruby 4.0.7 or later remains the recommended version for servers: on 3.3 and 3.4,
+some jobs can still freeze their Engine, or the whole server. See "Ruby versions
+and Ractors" in `docs/reliability.md`.
+
+### Fixed
+
+- **The heartbeat no longer freezes on Ruby 3.3 and 3.4.** On these versions, a
+  thread that ends can freeze its Ractor, and the heartbeat started three of them
+  for each beat. After some minutes of work it stood still, without an error. A
+  minute later, the other servers took this server for dead and ran its current
+  jobs a second time: about 500 of 50,000 jobs, in a test of eight minutes with
+  two servers. None with this version, in the same test. Ruby 3.2 and 4.0 were
+  not concerned (SJ-C-04).
+- **A whole server no longer freezes on Ruby 3.3** because of the way in which its
+  Ractors waited for the replies of Redis, SolidEngine and the warm workers. Its
+  jobs were also run a second time by the other servers. This needs
+  `solid-resp-ractor` 0.1.7, which SolidJobs now requires (SJ-C-04).
+- A server that works ends when it is told to, on Ruby 3.3 and 3.4 as well. An
+  Engine could miss the signal, for the same reason as the heartbeat, and the
+  process stayed until it was killed.
+- A restart of Redis no longer freezes Engines on Ruby 3.4 and 4.0 when Redis is
+  reached by a host name. Ruby then starts threads for each connection; the
+  server turns that off for its whole process (`Socket.tcp_fast_fallback`), except
+  on macOS. See "Ruby versions and Ractors" in `docs/reliability.md`.
+- Channels of SolidEngine: a single thread extends the leases of all jobs of a
+  worker. There was one for each job, which could freeze workers on Ruby 3.3 and
+  3.4.
+- `stop` returns when the last job has ended. As soon as a job was running, it
+  used to wait for the whole `shutdown_timeout`.
+- All components share one deadline when a server stops: `shutdown_timeout` plus
+  5 seconds. Each of them used to have four times this delay for itself.
+- `stop` also ends the other components when one of them had failed. It raised
+  `Ractor::ClosedError` before, and the heartbeat went on.
+- The heartbeat also beats when it receives more events than it can handle, for
+  example with a slow instrumenter.
+
+### Added
+
+- `Conductor#abandoned` contains the names of the components that did not end.
+
+### Changed
+
+- When a component does not end, the command `solid-jobs` ends all the same, at
+  once and with status 1. The process used to stay, or to end with status 0.
+- A `Conductor` whose components did not all end refuses to start again.
+- `Conductor::STOP_RESENDS` and `Engine#busy?`, which nothing uses any more, are
+  gone.
+- A server needs less processor time for each job. With SolidEngine on Ruby 3.3
+  and 3.4, it is also much faster: about 1,200 jobs per second instead of 155 and
+  315, with eight workers and jobs of 5 ms.
+
 ## [0.6.1] - 2026-12-26
 
 ### Security
