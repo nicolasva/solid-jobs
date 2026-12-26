@@ -63,8 +63,9 @@ stolen.
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
 
-Known gaps of the current development version, reproduced by the 0.6.1 audit
-(`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and scheduled for 0.6.1:
+Known gaps of 0.6.1, which 0.6.0 has as well, reproduced by an audit
+(`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and to be closed by later
+versions:
 
 - a malformed READY or claimed payload is destroyed by reservation or
   Recovery (C02, R04a);
@@ -259,6 +260,16 @@ detects a multi-Ractor configuration there.
 `shutdown_timeout + Conductor::STOP_GRACE` to return after `:stop`; the signal is
 re-sent up to `STOP_RESENDS` times before the component is abandoned with an
 error log.
+
+**On Ruby 3.3 and 3.4, the process may then stay for ever.** An Engine that was
+working can miss every `:stop` there, and Ruby waits for all its Ractors before
+it exits. When the command `solid-jobs` was stopped in the middle of its jobs on
+3.3.12 and 3.4.4, its process stayed in 43 of 104 tests with two Engines, and in
+32 of 48 with five. It never did on 3.2.2 and 4.0.7 (144 tests). Such a process
+takes no more jobs, and these tests lost none and ran none twice.
+Recovery gives back a job that it still held, once the process is gone and its
+node has expired. Run servers on Ruby >= 4.0, or let a supervisor kill a process
+that outlives its timeout, as systemd, Docker and Kubernetes do.
 
 ## Configuration scope
 

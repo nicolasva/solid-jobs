@@ -2,12 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-26
 
 ### Security
 
-- Require `solid-redis` 1.0.14, which fixes a security defect. See its
-  changelog, and upgrade both gems together.
+- Require `solid-redis` 1.0.14, which fixes a security defect
+  ([GHSA-g8f7-hq5f-c2vh](https://github.com/nicolasva/solid-redis/security/advisories/GHSA-g8f7-hq5f-c2vh)).
+  Upgrade both gems together.
 
 ### Fixed
 
@@ -15,7 +16,9 @@ All notable changes to this project will be documented in this file.
   Since 0.4.0, it ended by itself about a second after its start (`private method
   'remote_signal'`, or `unsupported signal 'SIGINFO'` on Linux), without waiting
   for its jobs. It also stays up while Redis is away, obeys the signals sent to
-  its node, and always stops its server (SJ-C-01).
+  its node, and always stops its server (SJ-C-01). On Ruby 3.3 and 3.4, a server
+  that was working can stay blocked once it is stopped, as any `Conductor` did
+  before: see "Bounded shutdown" in `docs/reliability.md`.
 - The gem contains the two files of the warm pool. Since 0.5.0, a job routed to
   a warm worker raised `LoadError` when it was enqueued from an installed gem.
   The README shows how to start the workers from there (SJ-G-01).

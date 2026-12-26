@@ -98,6 +98,10 @@ bundle exec solid-jobs --require ./config/environment \
   --concurrency 8 --channel critical,3 --channel default
 ```
 
+`TERM` and `INT` stop it. Prefer Ruby 4.0 or later: on 3.3 and 3.4, a busy server
+often stays blocked once it is stopped, and has to be killed. See "Bounded
+shutdown" in [docs/reliability.md](docs/reliability.md).
+
 ## Configuration
 
 ```ruby
