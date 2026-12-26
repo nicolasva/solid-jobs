@@ -87,6 +87,15 @@ class InstrumentationTest < Minitest::Test
     )
   end
 
+  # Any use of this envelope would raise, and be logged.
+  def test_an_event_that_nobody_receives_is_not_built
+    output = StringIO.new
+    SolidJobs.config.logger = Logger.new(output)
+
+    assert SolidJobs::Instrumentation.emit(SolidJobs.config, :started, BasicObject.new, attempt: 1)
+    assert_empty output.string
+  end
+
   def test_emit_uses_only_contract_fields_and_common_process_identity
     recorder = RecordingInstrumenter.new
     SolidJobs.instrumenter = recorder

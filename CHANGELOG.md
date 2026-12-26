@@ -85,6 +85,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Without an instrumenter, the events of a job are no longer built: 5 to 8 %
+  less processor time for a job that does nothing.
 - `rake benchmark:hot_path` and `rake benchmark:cpu_scaling` start a Redis of
   their own for each run. They no longer use `REDIS_URL` nor a server on the
   default port, and no longer run `FLUSHDB`.

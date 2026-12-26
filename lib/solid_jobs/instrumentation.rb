@@ -30,6 +30,8 @@ module SolidJobs
     module_function
 
     def emit(config, event, envelope, **attributes)
+      return true if config.instrumenter.equal?(NullInstrumenter)
+
       envelope = JSON.parse(envelope) if envelope.is_a?(String)
       payload = {
         job_id: envelope["id"],
