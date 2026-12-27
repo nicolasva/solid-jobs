@@ -46,7 +46,7 @@ class StressTest < Minitest::Test
       1_000.times { |index| StressJob.enqueue(index) }
     end
     GC.start
-    baseline = GC.stat(:heap_live_slots)
+    baseline = live_objects
 
     20.times do
       SolidJobs::Lab.clear_all
@@ -55,7 +55,7 @@ class StressTest < Minitest::Test
     SolidJobs::Lab.clear_all
     GC.start
 
-    growth = GC.stat(:heap_live_slots) - baseline
+    growth = live_objects - baseline
     assert_operator growth, :<, 2_000
   end
 end
