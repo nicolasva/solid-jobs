@@ -450,7 +450,7 @@ The SolidEngine tests skip unless `SOLID_ENGINE_BIN` points at a
 and `SOLID_ENGINE_BIN` (with its SHA-256), Ractors still running and every
 skipped test with its reason. With `SOLID_JOBS_TEST_NO_SKIP=1`, a skipped test
 fails the run. GitHub runs `test` and `stress` this way for each change, on Ruby
-3.2, 3.3, 3.4 and 4.0 with SolidEngine 1.2.1.
+3.2, 3.3, 3.4 and 4.0 with SolidEngine 1.2.1 and 1.3.0.
 
 With `SOLID_JOBS_TEST_WATCHDOG=<seconds>`, a test that runs longer than that
 ends the run with exit status 124 after printing every thread backtrace. A run

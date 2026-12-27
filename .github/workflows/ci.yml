@@ -9,11 +9,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # SolidEngine 1.2.1: the commit, because a tag can be moved. Rust: the version it is tested with.
-  SOLID_ENGINE_COMMIT: 3d77b21176694a256ecc7979cdfb0cd188091e22
-  RUST_VERSION: "1.97.1"
-
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -23,7 +18,7 @@ jobs:
       matrix:
         ruby: ["3.2", "3.3", "3.4", "4.0"]
     env:
-      SOLID_ENGINE_BIN: ${{ github.workspace }}/tmp/solid-engine-server
+      SOLID_ENGINE_BIN: ${{ github.workspace }}/tmp/solid-engine/1.3.0
       SOLID_JOBS_TEST_NO_SKIP: "1"
       SOLID_JOBS_TEST_WATCHDOG: "120"
       # When a freeze stops the watchdog too, the last line of the log still names the test.
@@ -35,24 +30,25 @@ jobs:
         id: solid-engine
         uses: actions/cache@v6
         with:
-          path: tmp/solid-engine-server
-          key: solid-engine-${{ env.SOLID_ENGINE_COMMIT }}-rust-${{ env.RUST_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Get the source of SolidEngine
-        if: steps.solid-engine.outputs.cache-hit != 'true'
-        uses: actions/checkout@v5
-        with:
-          repository: nicolasva/solid-engine
-          ref: ${{ env.SOLID_ENGINE_COMMIT }}
           path: tmp/solid-engine
+          key: solid-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
 
+      # Commits, because a tag can be moved. SolidEngine is tested with Rust 1.97.1.
       - name: Compile SolidEngine
         if: steps.solid-engine.outputs.cache-hit != 'true'
-        working-directory: tmp/solid-engine
         run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
-          cargo "+$RUST_VERSION" build --release --locked --package solid-engine-server
-          cp target/release/solid-engine-server "$SOLID_ENGINE_BIN"
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          git clone -q https://github.com/nicolasva/solid-engine tmp/source
+          mkdir -p tmp/solid-engine
+          cd tmp/source
+          while read -r version commit; do
+            git checkout -q "$commit"
+            cargo +1.97.1 build --release --locked --package solid-engine-server
+            cp target/release/solid-engine-server "../solid-engine/$version"
+          done <<END
+          1.2.1 3d77b21176694a256ecc7979cdfb0cd188091e22
+          1.3.0 e59ad0cc3df50e28a241a499fabcb7be78f3fb1d
+          END
 
       - name: Install redis-server
         run: sudo apt-get update -q && sudo apt-get install -y -q redis-server
@@ -65,6 +61,9 @@ jobs:
 
       - name: Unit and integration tests
         run: bundle exec rake test
+
+      - name: SolidEngine tests with its version 1.2.1
+        run: SOLID_ENGINE_BIN="$PWD/tmp/solid-engine/1.2.1" bundle exec rake test TEST='test/solid_engine_*_test.rb'
 
       - name: Bounded stress tests
         run: STRESS_JOBS=2000 bundle exec rake stress
