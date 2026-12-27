@@ -6,7 +6,11 @@ on:
       - "v*"
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   push:
+    needs: checks # nothing is published when one of them fails
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -22,10 +26,5 @@ jobs:
         with:
           ruby-version: "3.4"
           bundler-cache: true
-
-      - name: Run tests before publishing
-        run: |
-          sudo apt-get update -q && sudo apt-get install -y -q redis-server
-          bundle exec rake test
 
       - uses: rubygems/release-gem@v1
