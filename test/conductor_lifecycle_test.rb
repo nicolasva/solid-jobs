@@ -89,6 +89,8 @@ class ConductorLifecycleTest < Minitest::Test
   end
 
   def test_a_stop_ends_with_the_job_in_progress_and_not_with_the_timeout
+    ended = nil
+    @config.on(:shutdown) { ended = count(LastingJob::ENDED) }
     @config.shutdown_timeout = 6
     publish("LastingJob", 0.5)
     @server = SolidJobs::Conductor.new(config: @config).start
@@ -98,7 +100,7 @@ class ConductorLifecycleTest < Minitest::Test
     elapsed = seconds { results = @server.stop }
 
     assert_equal 1, results.sum { |result| result.fetch(:processed) }
-    assert_equal 1, count(LastingJob::ENDED)
+    assert_equal 1, ended, "the hook of the shutdown comes after the last job"
     assert_operator elapsed, :<, 4
     assert_empty @server.abandoned
   end
@@ -136,6 +138,60 @@ class ConductorLifecycleTest < Minitest::Test
       assert_equal [], server.abandoned
       assert_equal 2, results.compact.size
     end
+  end
+
+  def test_a_second_start_is_refused_and_the_server_works_on
+    @server = SolidJobs::Conductor.new(config: @config).start
+    assert_raises(SolidJobs::Error) { @server.start }
+    publish("LastingJob", 0.5)
+    wait_until(5) { count(LastingJob::STARTED) == 1 }
+
+    assert_equal 1, @server.stop.sum { |result| result.fetch(:processed) }
+  end
+
+  # The Engines work before the last steps of a start.
+  def test_a_server_whose_start_fails_stops_after_its_jobs
+    @config.channels = %w[default other]
+    @config.channel_backends = {"other" => :unknown}
+    publish("LastingJob", 0.5)
+
+    assert_kind_of SolidJobs::ConfigurationError, assert_failed_start(Ractor::RemoteError).cause
+  end
+
+  def test_a_server_whose_hook_fails_stops_after_its_jobs
+    failure = -> { raise "broken hook" }
+    @config.on(:startup) do
+      wait_until(5) { count(LastingJob::STARTED) == 1 }
+      failure.call
+    end
+    publish("LastingJob", 0.5)
+
+    assert_equal "broken hook", assert_failed_start(RuntimeError).message
+    assert_equal 1, count(LastingJob::ENDED)
+
+    failure = -> { exit 3 }
+    redis("FLUSHDB")
+    publish("LastingJob", 0.5)
+
+    assert_equal 3, assert_failed_start(SystemExit).status
+    assert_equal 1, count(LastingJob::ENDED)
+  end
+
+  # Ctrl-C in a program that runs a Conductor itself, while all components wait.
+  def test_a_start_that_is_interrupted_ends_at_once
+    SolidJobs::StartupBarrier.define_singleton_method(:new) do |*arguments|
+      super(*arguments).tap { |barrier| barrier.define_singleton_method(:run!) { raise Interrupt } }
+    end
+    elapsed = seconds do
+      assert_failed_start(Interrupt)
+      @config.backends = {engine: {adapter: :solid_engine, url: "unix:///nowhere"}}
+      @config.backend = :engine
+      assert_failed_start(Interrupt)
+    end
+
+    assert_operator elapsed, :<, 15 # a stop would wait for them for 30 s
+  ensure
+    SolidJobs::StartupBarrier.singleton_class.remove_method(:new)
   end
 
   # Before 0.6.2, each of them had the whole time for itself, four times.
@@ -192,7 +248,43 @@ class ConductorLifecycleTest < Minitest::Test
     assert_includes result.stdout, "the application has said goodbye"
   end
 
+  def test_the_command_ends_although_its_start_has_failed_and_a_component_does_not_end
+    publish("EndlessJob")
+    start_command(
+      "--concurrency", "1", "--timeout", "0.2", env: {"STOP_GRACE" => "0.3", "BROKEN_HOOK" => "true"},
+    )
+    result = @command.wait(timeout: 30)
+
+    refute result.timed_out, "the process stays"
+    assert_equal 1, result.exitstatus
+    assert_includes result.stderr, "broken hook"
+    assert_includes result.stdout, "SolidJobs processor 0 did not stop; abandoning it"
+  end
+
+  # A buffer would hold it back. On macOS, each beat empties this buffer.
+  def test_a_message_of_the_command_is_in_its_output_at_once
+    publish("LifecycleJob", 0)
+    start_command("--concurrency", "1", env: {"BEAT_INTERVAL" => "60"})
+    wait_until(20) { count("solid-jobs:lifecycle") == 1 }
+    sleep 0.5
+    @command.signal("TTIN")
+
+    wait_until(10) { @command.result.stdout.match?(/INFO -- : Thread \d+: /) }
+  end
+
   private
+
+  def assert_failed_start(error)
+    @config.on(:shutdown) { flunk "the server had not started" }
+    server = SolidJobs::Conductor.new(config: @config)
+    raised = assert_raises(error) { server.start }
+
+    refute server.running?
+    assert_empty server.abandoned
+    assert_equal count(LastingJob::STARTED), count(LastingJob::ENDED), "a job was cut"
+    assert_empty redis("KEYS", "solid_jobs:node*")
+    raised
+  end
 
   def start_command(*arguments, env: {}, ruby: [], redis: @redis_config.server_url)
     @command = CliProcess.ruby(

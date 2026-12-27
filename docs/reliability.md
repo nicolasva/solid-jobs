@@ -335,6 +335,11 @@ back the tasks of its own node, even if its last beat has expired (a suspended
 process, a long outage of Redis). When every channel of a server is paused, its
 Engines wait, and look again every 5 seconds.
 
+The Engines work as soon as the barrier is open, before the `:startup` hooks of the
+application have ended. If a hook or another backend then makes the start fail, the
+server stops as described in "Bounded shutdown" before `Conductor#start` raises the
+error: its jobs end, and its node is removed. Its `:shutdown` hooks are not called.
+
 ## Ruby versions and Ractors
 
 Run servers on Ruby 4.0.7 or later. Ruby 3.3 and 3.4 have three defects that stop
@@ -398,6 +403,15 @@ The command `solid-jobs` then ends at once with status 1, after the `at_exit`
 handlers of the application. A program that runs a `Conductor` itself has to call
 `exit!` in this case: Ruby waits for all its Ractors before a process ends.
 
+The command obeys a signal as follows:
+
+- While the application is loaded, `TERM` and `INT` end the process at once. Nothing
+  has started yet.
+- While the server starts, they wait until it has started, then stop it. A start
+  that fails still ends with status 1.
+- During the stop, another `TERM` or `INT` is ignored. The jobs in progress keep the
+  time of `--timeout`: some supervisors send each signal twice.
+
 If Ruby blocks the whole process, nothing in it can end it. Let a supervisor
 kill a process that outlives its timeout, as systemd, Docker and Kubernetes do.
 
@@ -407,9 +421,10 @@ kill a process that outlives its timeout, as systemd, Docker and Kubernetes do.
 Every thread and fiber inside a Ractor shares its configuration, while each
 Ractor owns isolated mutable state and Redis connections.
 
-The Ractors of a server write their log to `$stdout` line by line. The main
-program keeps its own setting: call `$stdout.sync = true` there to see its lines
-at once too when the output is a file or a pipe.
+The command `solid-jobs` and the Ractors of a server write their log to `$stdout`
+line by line. A program that runs a `Conductor` itself keeps its own setting: call
+`$stdout.sync = true` there to see its lines at once too when the output is a file
+or a pipe.
 
 ## Integrity auditing
 

@@ -99,10 +99,12 @@ bundle exec solid-jobs --require ./config/environment \
 ```
 
 `TERM` and `INT` stop it. It ends with status 0 once its jobs have ended, or with
-1 if a part of the server did not. Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a
-job that starts threads or waits for the network can freeze its Engine, or the
-whole server. See "Ruby versions and Ractors" in
-[docs/reliability.md](docs/reliability.md).
+1 if it could not start or if a part of it did not stop. `--environment production`
+sets `RAILS_ENV` and `RACK_ENV` before the application is loaded.
+
+Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a job that starts threads or waits for
+the network can freeze its Engine, or the whole server. See "Ruby versions and
+Ractors" in [docs/reliability.md](docs/reliability.md).
 
 ## Configuration
 
@@ -394,7 +396,9 @@ Guarantees (verified by `test/solid_engine_reliability_test.rb`, which uses real
 
 ### Limits of this release
 
-`Catalog`, `Observations`, `Console` and `IntegrityCheck` still read Redis only.
+`Catalog`, `Observations` and `IntegrityCheck` still read Redis only. A server without
+a Redis channel is not in `SolidJobs::Nodes`: it obeys the signals sent to its process,
+and never connects to Redis.
 The Python (`solid-jobs-py`) and Node.js (`solid-jobs-node`) packages have this
 routing layer from their version 0.3.0 on.
 

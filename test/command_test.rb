@@ -15,17 +15,12 @@ class CommandTest < Minitest::Test
   def setup
     super
     SolidJobs.testing!(:disable)
-    redis = RedisTestServer.config
-    @config = SolidJobs::Blueprint.new(redis: redis)
+    @config = SolidJobs::Blueprint.new(redis: RedisTestServer.config)
     @config.redis_pool.call("FLUSHDB")
-    @command = CliProcess.solid_jobs(
-      "--require", APPLICATION, "--concurrency", "1", "--timeout", "2",
-      env: {"REDIS_URL" => redis.server_url},
-    )
   end
 
   def teardown
-    @command.cleanup
+    @command&.cleanup
     @config.close
     super
   end
@@ -41,6 +36,58 @@ class CommandTest < Minitest::Test
     assert_equal 1, count("completed"), "it did not wait for its job"
   end
 
+  def test_the_application_is_loaded_in_the_environment_of_the_command_line
+    start_command("--environment", "production", env: {"RAILS_ENV" => "test", "RACK_ENV" => nil})
+
+    assert_equal "production production", @config.redis_pool.call("HGET", "solid-jobs:command", "environment")
+  end
+
+  # Nothing has started yet.
+  def test_a_signal_while_the_application_loads_ends_the_command_at_once
+    launch_command(env: {"LOAD_SECONDS" => "30"})
+    wait_until { count("loads") == 1 }
+    @command.signal("TERM")
+
+    assert_equal "TERM", @command.wait(timeout: 10).signal
+  end
+
+  def test_a_signal_while_a_component_starts_is_obeyed_after_the_start
+    proxy = RedisFaultProxy.new(@config.redis_config.server_url).start
+    proxy.delay_next_request_for_argument!("busy", 1) # in the first beat
+    launch_command(env: {"REDIS_URL" => proxy.url})
+    wait_until { !proxy.late_request_pending? }
+    @command.signal("TERM")
+
+    assert_clean_end
+  ensure
+    proxy&.stop
+  end
+
+  # By then, the Engines work.
+  def test_a_signal_during_a_hook_of_the_start_does_not_cut_a_job
+    publish(1)
+    launch_command(env: {"HOOK_SECONDS" => "1.5"})
+    wait_until { count("started") == 1 }
+    @command.signal("TERM")
+
+    assert_clean_end
+    assert_equal 1, count("completed"), "the job was cut"
+  end
+
+  # Some supervisors send it twice.
+  def test_a_second_signal_does_not_cut_a_job
+    start_command
+    publish(0.5)
+    wait_until { count("started") == 1 }
+    %w[TERM TERM INT].each do |name|
+      @command.signal(name)
+      sleep 0.1
+    end
+
+    assert_clean_end
+    assert_equal 1, count("completed"), "the job was cut"
+  end
+
   def test_the_command_obeys_the_signals_sent_to_its_node
     node = SolidJobs::Node.new(start_command, config: @config)
     signals = SolidJobs::Keyspace.node_signals(node.identity)
@@ -50,7 +97,7 @@ class CommandTest < Minitest::Test
     publish(0)
     assert_still_running
     assert_equal 0, count("started"), "a paused server takes no job"
-    node.request_control(:shutdown)
+    2.times { node.request_control(:shutdown) } # Redis can receive it twice
 
     assert_clean_end
   end
@@ -111,9 +158,16 @@ class CommandTest < Minitest::Test
     SolidJobs::Conductor.new(config: config)
   end
 
+  def launch_command(*options, env: {})
+    @command = CliProcess.solid_jobs(
+      "--require", APPLICATION, "--concurrency", "1", "--timeout", "2", *options,
+      env: {"REDIS_URL" => @config.redis_config.server_url}.merge(env),
+    ).start
+  end
+
   # Returns the identity of its node, once the server has started.
-  def start_command
-    @command.start
+  def start_command(...)
+    launch_command(...)
     assert @command.wait_for(timeout: 20) { count("starts") == 1 },
       -> { "the command did not start: #{@command.result.stderr}" }
     @command.node_identity(@config.redis_pool)

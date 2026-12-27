@@ -12,14 +12,19 @@ module SolidJobs
     end
 
     def run(arguments = ARGV)
+      $stdout.sync = true # a buffer would hold the log back
       parse(arguments)
+      apply_environment
       load_configuration
       load_application
       apply_options
-      @server = Conductor.new(config: SolidJobs.config).start
+      @server = Conductor.new(config: SolidJobs.config)
+      read_io, write_io = IO.pipe
+      # Before the start: without them, a signal ends Ruby at once, and the jobs
+      # that already run are cut.
+      handlers = install_signal_handlers(write_io)
       begin
-        read_io, write_io = IO.pipe
-        handlers = install_signal_handlers(write_io)
+        @server.start
         wait_for_shutdown(@server, read_io)
       ensure
         @server.stop
@@ -66,6 +71,11 @@ module SolidJobs
 
     private
 
+    # The application reads it while it loads.
+    def apply_environment
+      ENV["RAILS_ENV"] = ENV["RACK_ENV"] = @options[:environment] if @options[:environment]
+    end
+
     def load_configuration
       return unless @options[:config]
 
@@ -88,7 +98,6 @@ module SolidJobs
     end
 
     def apply_options
-      ENV["RAILS_ENV"] = ENV["RACK_ENV"] = @options[:environment] if @options[:environment]
       SolidJobs.config.concurrency = @options[:concurrency] if @options[:concurrency]
       SolidJobs.config.channels = @options[:channels] unless @options[:channels].empty?
       SolidJobs.config.shutdown_timeout = @options[:timeout] if @options[:timeout]

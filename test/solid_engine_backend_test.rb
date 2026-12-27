@@ -2,6 +2,7 @@
 
 require "test_helper"
 require "tmpdir"
+require_relative "support/cli_process"
 
 ENV["SOLID_JOBS_TEST_OUT"] ||= File.join(Dir.tmpdir, "solid-jobs-out-#{Process.pid}.txt")
 
@@ -37,6 +38,10 @@ class SolidEngineBackendTest < Minitest::Test
 
   def envelope(extra = {})
     { "task" => "Demo", "arguments" => [1], "channel" => "default" }.merge(extra)
+  end
+
+  def wait_for(job, state)
+    Timeout.timeout(20) { sleep 0.02 until @backend.job(job)[:state] == state }
   end
 
   def test_enqueue_claim_ack
@@ -161,6 +166,70 @@ class SolidEngineBackendTest < Minitest::Test
   ensure
     FileUtils.rm_f(out) if out
     SolidJobs.reset!
+  end
+
+  class LastingRecorder
+    include SolidJobs::Task
+    task_options channel: "bulk", max_failures: 0
+
+    def execute_task(seconds) = sleep(seconds)
+  end
+
+  def test_a_server_whose_start_fails_stops_after_its_jobs
+    SolidJobs.testing!(:disable)
+    %i[thread ractor].each do |mode|
+      config = routed_config(mode)
+      SolidJobs.use_config(config)
+      job = LastingRecorder.enqueue(0.5)
+      config.on(:startup) do
+        wait_for(job, :claimed)
+        raise "broken hook"
+      end
+      assert_raises(RuntimeError) { SolidJobs::Conductor.new(config: config).start }
+
+      assert_equal :completed, @backend.job(job)[:state], "#{mode}: the job was cut"
+      next_job = LastingRecorder.enqueue(0)
+      sleep 0.3
+      assert_equal :ready, @backend.job(next_job)[:state], "#{mode}: a worker goes on"
+      @backend.cancel(next_job)
+    end
+  ensure
+    SolidJobs.reset!
+  end
+
+  # Not a single connection, not even for a signal.
+  def test_the_command_works_without_redis
+    redis = TCPServer.new("127.0.0.1", 0)
+    File.write(application = File.join(@dir, "application.rb"), <<~RUBY)
+      SolidJobs.configure do |config|
+        config.backend = :solid_engine
+        config.url = "unix://#{@sock}"
+      end
+
+      class CommandJob
+        include SolidJobs::Task
+
+        def execute_task = nil
+      end
+    RUBY
+    command = CliProcess.solid_jobs(
+      "--require", application, "--concurrency", "1", "--timeout", "2",
+      env: {"REDIS_URL" => "redis://127.0.0.1:#{redis.local_address.ip_port}/0"},
+    ).start
+    wait_for(@backend.enqueue(envelope("task" => "CommandJob", "arguments" => []))[:id], :completed)
+    command.signal("TSTP")
+    sleep 1 # until its worker knows it
+    job = @backend.enqueue(envelope("task" => "CommandJob", "arguments" => []))[:id]
+    sleep 0.5
+    assert_equal :ready, @backend.job(job)[:state], "a paused server takes no job"
+    command.signal("TERM")
+
+    result = command.wait(timeout: 20)
+    assert_equal 0, result.exitstatus, result.stderr
+    assert_equal :wait_readable, redis.accept_nonblock(exception: false), "the server has asked Redis"
+  ensure
+    command&.cleanup
+    redis&.close
   end
 
   def test_execution_mode_is_validated

@@ -31,12 +31,71 @@ module SolidJobs
       @started_at = Time.now.to_f
     end
 
+    # Returns once the server works. When a hook of the application or a backend
+    # makes the start fail, the Engines already work: they end as in #stop.
     def start
       raise Error, "Conductor is already running" if @started
       raise Error, "Conductor cannot start again: its last stop did not end #{abandoned.join(", ")}" if abandoned.any?
 
-      return start_backend_only if config.redis_channel_entries.empty?
+      begin
+        start_redis_components unless config.redis_channel_entries.empty?
+        start_backend_workers
+        @started = true
+        config.fire(:startup, self)
+      rescue Exception # a hook can also call exit
+        stop_components
+        raise
+      end
+      self
+    end
 
+    def quiet
+      return self unless @started
+
+      @backend_paused = true
+      @backend_ractors.each { |ractor| ractor.send(:quiet) }
+      @ractors.each { |ractor| ractor.send(:quiet) }
+      @heartbeat&.send(:quiet)
+      config.fire(:quiet, self)
+      self
+    end
+
+    # All components get :stop at once and have the same time to end:
+    # shutdown_timeout for the job in progress, then the grace. The heartbeat
+    # comes last: without it, another server would take the jobs that still run
+    # here. A component that does not end is abandoned, see #abandoned.
+    def stop
+      return [] unless @started
+
+      results = stop_components
+      config.fire(:shutdown, self)
+      results
+    end
+
+    def running?
+      @started
+    end
+
+    # The next signal that Node#request_control has sent to this server, or nil.
+    # A server without a Redis channel never asks Redis. An outage of Redis does
+    # not end the server: it is reported once, until Redis answers again.
+    def next_control_signal
+      return if config.redis_channel_entries.empty?
+
+      signal = remote_signal
+      @control_failed = false
+      signal
+    rescue SolidRedis::Error => error
+      unless @control_failed
+        config.logger.warn("Redis control signals failed, retrying: #{error.class}: #{error.message}")
+      end
+      @control_failed = true
+      nil
+    end
+
+    private
+
+    def start_redis_components
       warn_ruby34_multi_ractor
       connect_without_threads
       refuse_channels_of_another_redis
@@ -142,74 +201,12 @@ module SolidJobs
       end
       barrier.register!(@scheduler, scheduler_ready)
       barrier.run!
-      start_backend_workers
-      @started = true
-      config.fire(:startup, self)
-      self
-    rescue StandardError
+    rescue Exception # behind the barrier, a component does not hear :stop
       barrier&.abort!
       @ractors = []
       @scheduler = @heartbeat = nil
       raise
     end
-
-    def quiet
-      return self unless @started
-
-      @backend_paused = true
-      @backend_ractors.each { |ractor| ractor.send(:quiet) }
-      @ractors.each { |ractor| ractor.send(:quiet) }
-      @heartbeat&.send(:quiet)
-      config.fire(:quiet, self)
-      self
-    end
-
-    # All components get :stop at once and have the same time to end:
-    # shutdown_timeout for the job in progress, then the grace. The heartbeat
-    # comes last: without it, another server would take the jobs that still run
-    # here. A component that does not end is abandoned, see #abandoned.
-    def stop
-      return [] unless @started
-
-      @backend_stop = true
-      [*@ractors, @scheduler, *@backend_ractors].compact.each { |ractor| tell_to_stop(ractor) }
-      deadline = monotonic_time + config.shutdown_timeout + @stop_grace
-      results = @ractors.each_with_index.map do |ractor, index|
-        await("processor #{index}", deadline) { RactorSupport.value(ractor) }
-      end
-      await("scheduler", deadline) { RactorSupport.value(@scheduler) } if @scheduler
-      results.concat(stop_backend_workers(deadline))
-      stop_heartbeat(deadline) if @heartbeat
-      @ractors = []
-      @scheduler = nil
-      @heartbeat = nil
-      @started = false
-      config.fire(:shutdown, self)
-      results
-    end
-
-    def running?
-      @started
-    end
-
-    # The next signal that Node#request_control has sent to this server, or nil.
-    # A server without a Redis channel never asks Redis. An outage of Redis does
-    # not end the server: it is reported once, until Redis answers again.
-    def next_control_signal
-      return if config.redis_channel_entries.empty?
-
-      signal = remote_signal
-      @control_failed = false
-      signal
-    rescue SolidRedis::Error => error
-      unless @control_failed
-        config.logger.warn("Redis control signals failed, retrying: #{error.class}: #{error.message}")
-      end
-      @control_failed = true
-      nil
-    end
-
-    private
 
     # Since Ruby 3.4, Socket.tcp looks a host name up in threads, see
     # RactorSupport: after a restart of Redis, some Engines, or the whole server,
@@ -237,6 +234,23 @@ module SolidJobs
         "are in another Redis, where they would wait for ever: #{places.join(", ")}. Give config.redis and the " \
         "backend the same address, or remove the url of the backend, or take these channels out of config.channels " \
         "and start a server for that Redis"
+    end
+
+    def stop_components
+      @backend_stop = true
+      [*@ractors, @scheduler, *@backend_ractors].compact.each { |ractor| tell_to_stop(ractor) }
+      deadline = monotonic_time + config.shutdown_timeout + @stop_grace
+      results = @ractors.each_with_index.map do |ractor, index|
+        await("processor #{index}", deadline) { RactorSupport.value(ractor) }
+      end
+      await("scheduler", deadline) { RactorSupport.value(@scheduler) } if @scheduler
+      results.concat(stop_backend_workers(deadline))
+      stop_heartbeat(deadline) if @heartbeat
+      @ractors = []
+      @scheduler = nil
+      @heartbeat = nil
+      @started = false
+      results
     end
 
     def stop_heartbeat(deadline)
@@ -320,18 +334,10 @@ module SolidJobs
         end
       end
       barrier.run!
-    rescue StandardError
+    rescue Exception # as in #start_redis_components
       barrier&.abort!
       @backend_ractors = []
       raise
-    end
-
-    # Without Redis channels no Ractor, heartbeat or Redis scheduler is needed.
-    def start_backend_only
-      start_backend_workers
-      @started = true
-      config.fire(:startup, self)
-      self
     end
 
     def stop_backend_workers(deadline)

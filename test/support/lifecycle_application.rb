@@ -13,6 +13,13 @@
   owner.const_set(name, Float(value))
 end
 
+if ENV["BROKEN_HOOK"]
+  SolidJobs.config.on(:startup) do
+    sleep 0.01 until SolidJobs.config.redis_pool.call("GET", "solid-jobs:lifecycle")
+    raise "broken hook"
+  end
+end
+
 # Stays in the buffer of Ruby until it is flushed.
 at_exit { print "the application has said goodbye" }
 

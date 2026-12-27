@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.0] - 2026-12-27
+
+If you start servers with `--environment`, read the first point before you upgrade.
+
+### Changed
+
+- **`solid-jobs --environment production` now loads the application in this environment.**
+  It set `RAILS_ENV` and `RACK_ENV` only once the application was loaded. When they were
+  not set elsewhere, Rails was loaded in development, with the database of development.
+- The command `solid-jobs` installs its signal handlers before the `:startup` hooks run. A
+  hook that installs its own one for `INT`, `TERM`, `TSTP`, `TTIN` or `INFO` now replaces
+  that of the command.
+
+### Fixed
+
+- **A server that is stopped while it starts no longer cuts jobs.** Its Engines work before
+  its `:startup` hooks have ended, but until then `TERM` ended the process at once. The jobs
+  came back later and ran again. The server now ends its start, then stops as usual.
+- **A server whose start fails no longer cuts jobs.** A hook that raised or called `exit`,
+  or an unknown second backend, ended the process while its Engines were working. Their
+  jobs now end first, and the node is removed.
+- When the start had failed and a component did not stop, the process stayed for ever. It
+  ends with status 1.
+- A second `Conductor#start` is refused, as before, but no longer makes the server forget
+  its components. `#stop` returned at once, and they went on working.
+- The messages of the command itself are in the log at once. A buffer held them back, on
+  Linux often until the end.
+
 ## [0.9.1] - 2026-12-27
 
 Upgrade if several servers share a Redis.
