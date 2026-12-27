@@ -82,6 +82,7 @@ module SolidJobs
       @notices = {}
       @connection_warned = false
       @heard_since = nil
+      @silent_since = {}
     end
 
     def enqueue_due(now = Time.now.to_f)
@@ -114,7 +115,9 @@ module SolidJobs
       @heard_since ||= Utilities.monotonic_seconds
       return if Utilities.monotonic_seconds - @heard_since < Recovery.patience
 
-      Recovery.call(config: @config, except: @config.identity, report: method(:log_limited))
+      Recovery.call(
+        config: @config, except: @config.identity, silent_since: @silent_since, report: method(:log_limited),
+      )
     end
 
     # Each phase fails alone: an error in Recovery does not delay promotion.

@@ -173,8 +173,7 @@ class RecoveryTest < Minitest::Test
   def test_a_beat_without_an_expiry_does_not_last_for_ever
     {"other-host:1:recent" => 0, "other-host:1:old" => 61}.each do |identity, silence|
       claim_of(identity, identity)
-      write_beat(identity, silence: silence)
-      redis("PERSIST", SolidJobs::Keyspace.node(identity))
+      redis("HSET", SolidJobs::Keyspace.node(identity), "beat", Time.now.to_f - silence)
     end
 
     assert_equal 1, recover
@@ -243,6 +242,63 @@ class RecoveryTest < Minitest::Test
         wait_until(5) { ready == 1 }
       end
     end
+  end
+
+  # N-35: all beats vanish at once when Redis starts again on an old copy, or
+  # when its clock jumps. The server whose own beat came back first took back
+  # the jobs that the others were still running.
+  def test_a_scheduler_gives_a_beat_that_has_vanished_the_time_to_come_back
+    alive = "other-host:1:alive"
+    claim_of(alive, "running")
+    write_beat(alive)
+    claim_of(DEAD, "abandoned")
+    write_beat(DEAD, silence: 16)
+    write_lasting_beat
+    with_beat_interval(0.5) do
+      run_scheduler do
+        wait_until(8) { ready == 1 } # it judges the others from now on
+        redis("DEL", SolidJobs::Keyspace.node(alive))
+        sleep 0.5
+        write_beat(alive)
+        sleep 1.1
+        assert_equal ["abandoned"], ready_ids
+
+        redis("DEL", SolidJobs::Keyspace.node(alive))
+        vanished = monotonic
+        wait_until(8) { ready == 2 }
+        assert_operator monotonic - vanished, :>=, 1.5
+      end
+    end
+  end
+
+  # Another container with the same host name also lives without a process that
+  # is visible here.
+  def test_a_scheduler_does_not_believe_a_vanished_beat_because_no_process_is_visible
+    claim_of(DEAD, "job")
+
+    assert_equal 0, look
+    write_beat(DEAD, silence: 16)
+    assert_equal 1, look
+  end
+
+  # The beat of a server that crashes is old before it expires: a scheduler that
+  # looks on does not wait any longer. It forgets a server that beats again, and
+  # one that has no more jobs.
+  def test_a_server_that_was_found_silent_is_gone_with_its_beat
+    dead = "other-host:1:dead"
+    claim_of(dead, "job")
+
+    [4, 31].each do |last|
+      write_beat(dead, silence: 31)
+      assert_equal 0, look
+      @silent_since.transform_values! { |since| since - 15 }
+      write_beat(dead, silence: last)
+      assert_equal 0, look
+      redis("DEL", SolidJobs::Keyspace.node(dead))
+      assert_equal last == 31 ? 1 : 0, look, "silent for #{last} s at last"
+    end
+    look
+    assert_empty @silent_since
   end
 
   # After an outage, the servers of the other hosts have no beat yet.
@@ -444,6 +500,11 @@ class RecoveryTest < Minitest::Test
 
   def recover
     SolidJobs::Recovery.call(config: @config).result
+  end
+
+  # One look of a scheduler, which remembers since when it finds servers silent.
+  def look
+    SolidJobs::Recovery.call(config: @config, silent_since: @silent_since ||= {}).result
   end
 
   # A server that reaches Redis through this proxy.

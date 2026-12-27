@@ -96,8 +96,16 @@ clean stop does not have to wait: it gives its tasks back itself.
   its own beats have reached Redis for 15 seconds without an interruption. After
   an outage of Redis, all servers look dead, and those that live need a moment to
   beat again.
+- **A beat that has vanished has 15 seconds to come back.** Redis can lose all beats
+  at once while the servers go on: it starts again on a copy that is more than a
+  minute old, its clock jumps, or it evicts its keys. A scheduler only believes that
+  a beat has expired once it has found the server silent for 15 seconds. This does
+  not delay the tasks of a server that has crashed, because its beat is old long
+  before it expires.
 - **A server that starts** takes back the tasks of the servers of its own host
-  that are gone. It leaves the other hosts to its scheduler, for the same reason.
+  that are gone. It leaves the other hosts to its scheduler, for the same reasons:
+  if they have been gone for a long time, their tasks come back 30 to 45 seconds
+  after the start.
 - **`SolidJobs.recovery!` judges at once**, without these precautions. Do not call it
   right after an outage of Redis.
 - **One task is moved at a time**, by a script that checks that it is still there.
@@ -123,7 +131,8 @@ No timeout can exclude this second run, so tasks have to be idempotent.
 
 Up to 0.8.0, an outage of Redis of more than a minute was enough: each server
 took back the tasks that all the others were running. So was a clock one minute
-late. And a server whose process was not visible was taken for dead at once.
+late. And a server whose process was not visible was taken for dead at once. Up to
+0.9.0, so was a quick restart of Redis on a copy more than a minute old.
 
 ## When the reply of Redis is lost
 

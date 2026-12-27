@@ -394,9 +394,9 @@ Guarantees (verified by `test/solid_engine_reliability_test.rb`, which uses real
 
 ### Limits of this release
 
-The Python (`solid-jobs-py`) and Node.js (`solid-jobs-node`) packages contain
-the SolidEngine client but not yet this routing layer. `Catalog`, `Observations`,
-`Console` and `IntegrityCheck` still read Redis only.
+`Catalog`, `Observations`, `Console` and `IntegrityCheck` still read Redis only.
+The Python (`solid-jobs-py`) and Node.js (`solid-jobs-node`) packages have this
+routing layer from their version 0.3.0 on.
 
 ### SolidEngine benchmark
 

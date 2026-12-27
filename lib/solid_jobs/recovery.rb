@@ -8,8 +8,9 @@ module SolidJobs
   #
   # +except+ names a node that the caller knows to be alive, whatever its last
   # beat says. A server that is +starting+ takes back what its own identity left
-  # behind, and leaves the nodes of the other hosts to its scheduler. +report+
-  # receives the errors of the scheduler, which logs them now and then.
+  # behind, and leaves the nodes of the other hosts to its scheduler. This one
+  # keeps in +silent_since+, from one call to the next, since when it finds nodes
+  # silent. +report+ receives its errors, which it logs now and then.
   class Recovery < Service::Base
     CLAIMED_PATTERN = "#{Keyspace::PREFIX}:node:*:claimed:*".freeze
 
@@ -53,7 +54,9 @@ module SolidJobs
 
     def call
       recovered = 0
-      claimed_lists.each do |identity, lists|
+      nodes = claimed_lists
+      @silent_since&.keep_if { |identity, _since| nodes.key?(identity) }
+      nodes.each do |identity, lists|
         next if identity == @except || !gone?(identity)
 
         lists.each do |list, executor|
@@ -76,9 +79,24 @@ module SolidJobs
       return true if @starting && identity == @config.identity
 
       silence = Recovery.silence(@config, identity)
-      return true if silence >= Recovery.patience && process_gone?(identity)
+      lasting = lasting?(identity, silence)
+      return lasting if silence >= Heartbeat::TTL && !@starting
 
-      silence >= Heartbeat::TTL && !@starting
+      silence >= Recovery.patience && process_gone?(identity)
+    end
+
+    # Whether the scheduler has found this node silent for three beats. All beats
+    # vanish at once when the clock of Redis jumps, or when Redis starts again on
+    # an old copy, and the servers that live need a moment to beat again.
+    def lasting?(identity, silence)
+      return true unless @silent_since
+
+      if silence < Heartbeat::TTL / 2
+        @silent_since.delete(identity)
+        return false
+      end
+      now = Utilities.monotonic_seconds
+      now - (@silent_since[identity] ||= now) >= Recovery.patience
     end
 
     def process_gone?(identity)

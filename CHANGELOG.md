@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.1] - 2026-12-27
+
+Upgrade if several servers share a Redis.
+
+### Fixed
+
+- **A quick restart of Redis on an old copy no longer makes servers run their current jobs
+  twice.** When the copy was more than a minute old, all beats were gone, and the server
+  whose own beat came back first took the others for dead. The same happened when the
+  clock of Redis jumped by more than a minute, when Redis evicted the beats, or when
+  suspended servers woke up together. A scheduler now gives a beat that has vanished 15
+  seconds to come back. An older server still does it: this only holds once all of them
+  have this version.
+
+### Changed
+
+- When a server starts and another host has been gone for a long time, the jobs of that
+  host come back after 30 to 45 seconds, no longer 15 to 25. After a crash that running
+  servers have seen, nothing changes.
+
 ## [0.9.0] - 2026-12-27
 
 Upgrade if several servers share a Redis: after an outage of Redis of more than a
