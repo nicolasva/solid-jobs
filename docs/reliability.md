@@ -63,7 +63,7 @@ stolen.
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
 
-Known gaps of 0.7.0, which older versions have as well, reproduced by an audit
+Known gaps of 0.8.0, which older versions have as well, reproduced by an audit
 (`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and to be closed by later
 versions:
 
@@ -77,9 +77,12 @@ versions:
 - Recovery can erase a reservation made by a node it wrongly judged dead
   (R04d);
 - a `retry_delay` or final-failure callback that raises, or an error whose
-  `message` method raises, stops the Engine while its claim is kept (R02c);
-- a channel routed to a named Redis backend with its own `url:` receives
-  tasks that no Engine consumes (B01).
+  `message` method raises, stops the Engine while its claim is kept (R02c).
+
+An Engine only reads the Redis of `config.redis`. A server therefore refuses to
+start when one of its channels is in another one (B01, since 0.8.0): its tasks
+would wait there for ever. A program that only publishes is not checked, and the
+other Redis needs its own servers. See "A second Redis" in the README.
 
 ## When the reply of Redis is lost
 
@@ -236,7 +239,8 @@ their set and the other due tasks are still promoted. Without the second, the
 due tasks of that backend are held, and the other ones are promoted. A warning
 names the backend and the keys to allow. The scheduler compares the keyspaces
 again after 30 seconds, so the held tasks leave their set once the ACL is
-corrected. A user whose commands are allowed one by one also needs `PTTL`.
+corrected. A server that starts makes the same comparison: without an answer it
+starts, with this warning. A user whose commands are allowed one by one also needs `PTTL`.
 
 **Rolling upgrades.** A 0.6.0 scheduler still removes due entries before
 publishing them. Both versions can run side by side: when a 0.6.0 node wins a

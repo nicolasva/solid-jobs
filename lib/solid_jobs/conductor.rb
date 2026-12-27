@@ -39,6 +39,7 @@ module SolidJobs
 
       warn_ruby34_multi_ractor
       connect_without_threads
+      refuse_channels_of_another_redis
       snapshot = Utilities.shareable_copy(
         config.ractor_snapshot.merge(started_at: @started_at),
       )
@@ -219,6 +220,23 @@ module SolidJobs
       return if RUBY_PLATFORM.include?("darwin") || !Socket.respond_to?(:tcp_fast_fallback=)
 
       Socket.tcp_fast_fallback = false
+    end
+
+    # An Engine only reads the Redis of `config.redis`. In another one, the jobs
+    # of its channels would wait for ever, without a word.
+    def refuse_channels_of_another_redis
+      channels = config.channels_of_another_redis
+      return if channels.empty?
+
+      places = channels.map do |channel|
+        name = config.backend_name_for(channel)
+        "#{channel} (backend #{name.inspect}, #{config.backend_adapter(name).config.redis_config.server_url})"
+      end
+      raise ConfigurationError,
+        "This server only reads #{config.redis_config.server_url} (config.redis). The jobs of some of its channels " \
+        "are in another Redis, where they would wait for ever: #{places.join(", ")}. Give config.redis and the " \
+        "backend the same address, or remove the url of the backend, or take these channels out of config.channels " \
+        "and start a server for that Redis"
     end
 
     def stop_heartbeat(deadline)

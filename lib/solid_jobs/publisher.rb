@@ -28,8 +28,8 @@ module SolidJobs
       return unless normalized
 
       validate_arguments!(normalized.fetch("arguments"))
-      barriers = persist([normalized])
-      emit_persisted([normalized], barriers)
+      stored = persist([normalized])
+      emit_persisted([normalized], stored)
       normalized.fetch("id")
     end
 
@@ -81,12 +81,14 @@ module SolidJobs
           end
           intercepted
         end
-        barriers = persist(envelopes)
-        emit_persisted(envelopes, barriers)
+        stored = persist(envelopes)
+        emit_persisted(envelopes, stored)
       end
       ids
     end
 
+    # Stores the jobs. Returns the barriers that keep them from starting before
+    # their events are out, as [Redis pool, barriers].
     def persist(envelopes)
       return [] if envelopes.empty?
 
@@ -103,26 +105,28 @@ module SolidJobs
         end
       end
 
-      return persist_redis(envelopes) unless @config.routed?
+      return [[@config.redis_pool, persist_redis(envelopes)]] unless @config.routed?
 
       envelopes.group_by { |envelope| @config.backend_name_for(envelope.fetch("channel")) }
-        .flat_map do |name, group|
+        .filter_map do |name, group|
           adapter = @config.backend_adapter(name)
-          if adapter.is_a?(Backends::Redis) && adapter.config.equal?(@config)
-            persist_redis(group)
+          if adapter.is_a?(Backends::Redis)
+            pool = adapter.config.redis_pool
+            [pool, persist_redis(group, pool)]
           else
             adapter.enqueue_many(group.each { |envelope| envelope["queued_ms"] = Utilities.realtime_milliseconds })
+            nil
           end
         end
     end
 
-    def persist_redis(envelopes)
+    def persist_redis(envelopes, redis_pool = @config.redis_pool)
       return [] if envelopes.empty?
 
       planned, ready = envelopes.partition { |envelope| envelope["run_at"] }
       barriers = []
       expected = []
-      replies = @config.redis_pool.pipelined do |pipeline|
+      replies = redis_pool.pipelined do |pipeline|
         planned.each do |envelope|
           score = envelope.delete("run_at")
           pipeline.call("ZADD", Keyspace::PLANNED, score, JSON.generate(envelope))
@@ -132,6 +136,18 @@ module SolidJobs
       end
       confirm_replies!(replies, expected)
       barriers
+    end
+
+    # The jobs are published by then: an error would make the caller publish
+    # them again. +stored+: what #persist returns.
+    def release_publications(stored)
+      stored.each do |redis_pool, barriers|
+        PublicationBarrier.release(redis_pool, barriers)
+      rescue SolidRedis::Error => error
+        @config.logger.warn(
+          "SolidJobs publication barrier release failed; waiting for expiry: #{error.class}: #{error.message}",
+        )
+      end
     end
 
     # The envelope of a stored due job, normalized like a new publication but
@@ -148,8 +164,8 @@ module SolidJobs
     # interceptors (D-05). Used to release a held due job (HeldTask#requeue).
     def republish(envelope)
       normalized = promotion_envelope(envelope)
-      barriers = persist([normalized])
-      emit_persisted([normalized], barriers)
+      stored = persist([normalized])
+      emit_persisted([normalized], stored)
       normalized.fetch("id")
     end
 
@@ -173,12 +189,12 @@ module SolidJobs
 
     private
 
-    def emit_persisted(envelopes, barriers)
+    def emit_persisted(envelopes, stored)
       envelopes.each do |envelope|
         Instrumentation.emit(@config, :enqueued, envelope)
         Instrumentation.emit(@config, :journaled, envelope)
       end
-      release_publications(barriers)
+      release_publications(stored)
     end
 
     def normalize(envelope)
@@ -237,16 +253,6 @@ module SolidJobs
         expected << (encoded.size..)
       end
       barriers
-    end
-
-    # The jobs are published by then: an error would make the caller publish
-    # them again.
-    def release_publications(barriers)
-      PublicationBarrier.release(@config.redis_pool, barriers)
-    rescue SolidRedis::Error => error
-      @config.logger.warn(
-        "SolidJobs publication barrier release failed; waiting for expiry: #{error.class}: #{error.message}",
-      )
     end
 
     def validate_arguments!(arguments)

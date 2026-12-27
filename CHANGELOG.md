@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 2026-12-27
+
+Read the first two points before you upgrade if `config.backends` names a Redis with
+its own `url:`. For every other configuration nothing changes.
+
+### Changed
+
+- **The `url:` of the default backend is no longer ignored.** With
+  `config.backend = :main` and `main: {adapter: :solid_redis, url: "..."}`, and no
+  `channel_backends`, the jobs went to the Redis of `config.redis`, without a word. They
+  now go to the Redis of the `url:`. To keep them where they are, remove the `url:`.
+- **A server does not start when one of its channels is in another Redis than its own.**
+  It raises `SolidJobs::ConfigurationError` with the names of the channels and both
+  addresses. An Engine only reads the Redis of `config.redis`: until now, these jobs
+  waited for ever, without a message. Give both the same address, or remove the `url:`, or
+  take the channel out of `config.channels` and run it with a server of that Redis. Jobs
+  do not move from one Redis to the other: let the old servers finish them first. If the
+  two cannot be compared, the server logs a warning and starts.
+- A named Redis with the address and the user of `config.redis` uses its connections, and
+  with them its options, such as timeouts and the parameters of TLS. It opened others, with
+  the default options.
+
+### Fixed
+
+- A job published to a named Redis can no longer start before its events `job.enqueued`
+  and `job.journaled` are out, as in the main Redis.
+- `enqueue` to a named Redis no longer raises an error when the job is stored and only the
+  release of its barrier has failed. An application that tried again stored it twice.
+
 ## [0.7.0] - 2026-12-26
 
 Read the first point before you upgrade: when the reply of Redis is lost, `enqueue`

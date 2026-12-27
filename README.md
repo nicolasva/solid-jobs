@@ -235,7 +235,7 @@ SolidJobs.configure do |config|
   config.backend = :redis                    # default for every channel
 
   config.backends = {
-    redis:  {adapter: :solid_redis, url: "redis://localhost:6379"},
+    redis:  {adapter: :solid_redis},         # the Redis of config.redis
     engine: {adapter: :solid_engine, url: "unix:///var/run/solidengine.sock"},
     # TCP also works: "tcp://127.0.0.1:7777"
   }
@@ -264,6 +264,31 @@ the same process, `concurrency` workers per non-Redis backend (one connection
 each, lease keep-alive while a task runs). If every channel is
 routed to SolidEngine, no Ractor, heartbeat or Redis scheduler is started and
 Redis is not required.
+
+### A second Redis
+
+A Redis backend can have its own `url:`, to publish to another Redis. A server
+only runs the jobs of its own, the one of `config.redis`: the other Redis needs
+its own servers.
+
+```ruby
+# The web application publishes the reports to the second Redis.
+config.backends = {reports: {adapter: :solid_redis, url: ENV.fetch("REPORTS_REDIS_URL")}}
+config.channel_backends = {"reports" => :reports}
+
+# The server that runs them.
+config.redis = SolidRedis.config(url: ENV.fetch("REPORTS_REDIS_URL"))
+config.channels = %w[reports]
+```
+
+A server does not start when one of its `channels` is in another Redis than its
+own: it raises `SolidJobs::ConfigurationError`, instead of leaving these jobs to
+wait for ever. If it cannot compare the two (that Redis does not answer, or an
+ACL refuses `solid_jobs:probe:*`), it logs a warning and starts.
+
+With the address and the user of `config.redis`, a backend uses its connections.
+With another address it has its own, with the default options of `solid-redis`.
+The catalog, the counters and the scheduler only look at `config.redis`.
 
 ### Backend contract
 

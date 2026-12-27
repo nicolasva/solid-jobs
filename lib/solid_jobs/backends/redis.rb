@@ -35,8 +35,7 @@ module SolidJobs
 
       def enqueue_many(envelopes)
         publisher = Publisher.new(config: @config)
-        barriers = publisher.persist_redis(envelopes)
-        PublicationBarrier.release(@config.redis_pool, barriers)
+        publisher.release_publications([[@config.redis_pool, publisher.persist_redis(envelopes)]])
         []
       end
 

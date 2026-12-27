@@ -87,7 +87,7 @@ module SolidJobs
 
     # True when any channel can leave the default Redis path.
     def routed?
-      !redis_backend?(backend) || !channel_backends.empty?
+      !redis_backend?(backend) || !channel_backends.empty? || !backends.dig(backend.to_sym, :url).nil?
     end
 
     # True when the due jobs of this channel stay in the primary Redis
@@ -102,7 +102,19 @@ module SolidJobs
       return false unless redis_backend?(name)
       return true unless backends.dig(name, :url)
 
-      same_redis_keyspace?(name)
+      compare_redis_keyspace(name) == :same
+    rescue ArgumentError, ConfigurationError
+      false
+    end
+
+    # The served channels whose jobs are in another Redis than the one of
+    # `redis_config`, the only one that an Engine reads. A Redis that could not
+    # be compared is left out: a warning has said so.
+    def channels_of_another_redis
+      redis_channel_entries.map(&:first).select do |channel|
+        name = backend_name_for(channel)
+        backends.dig(name, :url) && compare_redis_keyspace(name) == :other
+      end
     end
 
     def backend_adapter_for(channel)
@@ -137,9 +149,10 @@ module SolidJobs
       adapter = (spec[:adapter] || name).to_sym
       case adapter
       when :redis, :solid_redis
-        return Backends::Redis.new(config: self) unless spec[:url]
+        target = SolidRedis.config(url: spec[:url]) if spec[:url]
+        return Backends::Redis.new(config: self) if target.nil? || same_redis_account?(target)
 
-        derived = Blueprint.new(redis: SolidRedis.config(url: spec[:url]), concurrency: concurrency)
+        derived = Blueprint.new(redis: target, concurrency: concurrency)
         derived.logger = logger
         derived.instrumenter = instrumenter
         Backends::Redis.new(config: derived, owned: true)
@@ -304,14 +317,14 @@ module SolidJobs
     # same keyspace (for example localhost instead of 127.0.0.1) is recognised
     # by a short-lived probe key, written through the primary pool and read
     # through the backend's. The probe result is cached for KEYSPACE_PROBE_TTL.
-    # If the probe cannot run (for example an ACL that refuses its key), the
-    # keyspace counts as another one: only the jobs of this backend are held.
-    def same_redis_keyspace?(name)
+    # Returns :same, :other or, if the probe cannot run (for example an ACL that
+    # refuses its key), :unknown. Only the jobs of this backend are held then.
+    def compare_redis_keyspace(name)
       target = backend_adapter(name).config
-      return true if target.equal?(self)
+      return :same if target.equal?(self)
 
       primary_url = server_url_of(redis_config)
-      return true if primary_url && primary_url == server_url_of(target.redis_config)
+      return :same if primary_url && primary_url == server_url_of(target.redis_config)
 
       now = Utilities.monotonic_seconds
       cached = @keyspace_probes[name]
@@ -320,8 +333,6 @@ module SolidJobs
       result = probe_keyspace(name, target)
       @keyspace_probes[name] = [result, now + KEYSPACE_PROBE_TTL]
       result
-    rescue ArgumentError, ConfigurationError
-      false
     end
 
     def probe_keyspace(name, target)
@@ -333,7 +344,7 @@ module SolidJobs
         return unknown_keyspace(name, error)
       end
       begin
-        target.redis_pool.call("GET", key) == token
+        target.redis_pool.call("GET", key) == token ? :same : :other
       rescue SolidRedis::Error => error
         unknown_keyspace(name, error)
       ensure
@@ -349,9 +360,18 @@ module SolidJobs
       logger.warn(
         "SolidJobs could not compare the keyspace of Redis backend #{name} with the primary one through a " \
         "#{Keyspace::PROBE_PREFIX}* key (#{error.class}: #{error.message}); the due jobs of this backend are " \
-        "held, and the comparison is repeated after #{Integer(KEYSPACE_PROBE_TTL)} s",
+        "held, and the comparison is repeated after #{Integer(KEYSPACE_PROBE_TTL)} s. If this backend is another " \
+        "Redis, this server does not run its jobs",
       )
-      false
+      :unknown
+    end
+
+    # A backend with the server and the user of `redis_config` uses its
+    # connections, and with them its options, such as those of TLS.
+    def same_redis_account?(target)
+      return false unless redis_config.is_a?(SolidRedis::Config)
+
+      %i[server_url username password].all? { |field| redis_config.public_send(field) == target.public_send(field) }
     end
 
     def server_url_of(redis)
