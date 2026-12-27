@@ -5,6 +5,7 @@ require "tmpdir"
 require "socket"
 require "timeout"
 require_relative "support/reliability_task"
+require_relative "support/solid_engine_socket"
 
 # Crash and recovery scenarios against a real solid-engine-server and real
 # worker processes. Every test checks the fate of each job, not just that a
@@ -44,7 +45,7 @@ class SolidEngineReliabilityTest < Minitest::Test
     FileUtils.rm_f(@socket)
     @server = spawn(BIN, "--config", config, out: File.join(@dir, "engine.log"), err: [:child, :out])
     @pids << @server
-    Timeout.timeout(10) { sleep 0.02 until File.exist?(@socket) }
+    SolidEngineSocket.wait(@socket)
     @server
   end
 

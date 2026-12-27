@@ -3,6 +3,7 @@
 require "test_helper"
 require "tmpdir"
 require_relative "support/cli_process"
+require_relative "support/solid_engine_socket"
 
 ENV["SOLID_JOBS_TEST_OUT"] ||= File.join(Dir.tmpdir, "solid-jobs-out-#{Process.pid}.txt")
 
@@ -22,7 +23,7 @@ class SolidEngineBackendTest < Minitest::Test
       unix_socket = "#{@sock}"
     TOML
     @pid = spawn(BIN, "--config", File.join(@dir, "engine.toml"), out: File::NULL, err: File::NULL)
-    50.times { break if File.exist?(@sock); sleep 0.1 }
+    SolidEngineSocket.wait(@sock)
     @backend = SolidJobs::Backends::SolidEngine.new(url: "unix://#{@sock}")
   end
 

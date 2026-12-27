@@ -448,11 +448,15 @@ SOLID_JOBS_SOAK=1 SOLID_JOBS_SOAK_SECONDS=86400 bundle exec rake soak
 The SolidEngine tests skip unless `SOLID_ENGINE_BIN` points at a
 `solid-engine-server` binary. Each run ends with a summary: seed, Ruby, Redis
 and `SOLID_ENGINE_BIN` (with its SHA-256), Ractors still running and every
-skipped test with its reason. With `SOLID_JOBS_TEST_WATCHDOG=<seconds>`, a
-test that runs longer than that ends the run with exit status 124 after
-printing every thread backtrace. A run that still has Ractors running after
-the last test also ends with exit status 124, and names the tests that left
-them, instead of waiting for them forever at exit.
+skipped test with its reason. With `SOLID_JOBS_TEST_NO_SKIP=1`, a skipped test
+fails the run. GitHub runs `test` and `stress` this way for each change, on Ruby
+3.2, 3.3, 3.4 and 4.0 with SolidEngine 1.2.1.
+
+With `SOLID_JOBS_TEST_WATCHDOG=<seconds>`, a test that runs longer than that
+ends the run with exit status 124 after printing every thread backtrace. A run
+that still has Ractors running after the last test also ends with exit status
+124, and names the tests that left them, instead of waiting for them forever at
+exit.
 
 ## Migrating from Sidekiq
 

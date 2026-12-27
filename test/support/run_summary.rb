@@ -7,8 +7,11 @@ module Minitest
   # End-of-run summary: what is needed to reproduce the run and every skipped
   # test with its reason. Minitest reports a result by its first failure, so a
   # skip followed by an error (for example in teardown) looks like a plain
-  # skip; such a hidden error fails the run here.
+  # skip; such a hidden error fails the run here. With SOLID_JOBS_TEST_NO_SKIP=1,
+  # as on GitHub, every skipped test does.
   class SolidJobsRunSummary < AbstractReporter
+    NO_SKIP = "SOLID_JOBS_TEST_NO_SKIP"
+
     def initialize(io, options)
       super()
       @io = io
@@ -27,7 +30,7 @@ module Minitest
     end
 
     def passed?
-      @hidden.empty?
+      @hidden.empty? && !forbidden_skip?
     end
 
     def report
@@ -39,7 +42,7 @@ module Minitest
       @io.puts "  solid-redis: #{SolidRedis::VERSION}"
       @io.puts "  SOLID_ENGINE_BIN: #{solid_engine_bin}"
       @io.puts "  Ractors still alive: #{Ractor.count - 1}"
-      @io.puts "  skipped tests: #{@skipped.size}"
+      @io.puts "  skipped tests: #{@skipped.size}#{" (run failed: #{NO_SKIP})" if forbidden_skip?}"
       @skipped.each { |line| @io.puts "    #{line}" }
       unless @hidden.empty?
         @io.puts "  skips hiding an error: #{@hidden.size} (run failed)"
@@ -50,6 +53,10 @@ module Minitest
     end
 
     private
+
+    def forbidden_skip?
+      ENV[NO_SKIP] == "1" && !@skipped.empty?
+    end
 
     def describe(failure)
       return "#{failure.error.class}: #{failure.error.message}" if failure.is_a?(UnexpectedError)
