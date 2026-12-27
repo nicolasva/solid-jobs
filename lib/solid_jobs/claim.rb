@@ -13,43 +13,65 @@ module SolidJobs
     LOOK_AHEAD = 20
     ABANDONED_AFTER_MS = 5_000
 
-    # Takes the oldest job of the channel whose publication is finished. A job
+    # How often, in seconds, a claim logs that it has met something else than
+    # a job, or that Redis refuses the quarantine.
+    NOTICE_INTERVAL = 60.0
+
+    # Finds the oldest job of the channel whose publication is finished. A job
     # that still has its barrier keeps its place: its publisher is at work, or
     # it has gone and the barrier will expire. Only a row of LOOK_AHEAD such
     # jobs could stop the channel until then: once abandoned, it goes behind
-    # the others. The next jobs are only read until one can be taken, so an
-    # error loses none of them. Recovery names the barrier of a job without a
-    # publication field after the bytes of the job.
-    TAKE = <<~LUA.freeze
-      local function take(prefix)
-        local barrier
-        local function published(payload)
-          local job = cjson.decode(payload)
-          barrier = prefix .. (job["#{PublicationBarrier::FIELD}"] or redis.sha1hex(payload))
-          if redis.call("exists", barrier) == 0 then
+    # the others. Recovery names the barrier of a job without a publication
+    # field after the bytes of the job.
+    #
+    # An entry that is not a job also keeps its place. Once it is the oldest
+    # one, it is returned without a job, and #set_aside moves it.
+    #
+    # The scripts take the job out of the channel last, because Lua has no
+    # rollback, and with LREM, which does not reply with the job once more: each
+    # copy of a large one costs time.
+    FIND = <<~LUA.freeze
+      local function read(payload)
+        local readable, job = pcall(cjson.decode, payload)
+        if readable and type(job) == "table" then
+          local kind = type(job["id"])
+          if kind == "string" or kind == "number" then
             return job
           end
         end
+      end
 
-        local payload = redis.call("rpop", KEYS[1])
+      local function find(prefix)
+        local barrier
+        local function published(payload, job)
+          local publication = job["#{PublicationBarrier::FIELD}"]
+          if type(publication) ~= "string" then
+            publication = redis.sha1hex(payload)
+          end
+          barrier = prefix .. publication
+          return redis.call("exists", barrier) == 0
+        end
+
+        local payload = redis.call("lindex", KEYS[1], -1)
         if not payload then
           return nil
         end
-        local job = published(payload)
-        if job then
+        local job = read(payload)
+        if not job then
+          return payload
+        end
+        if published(payload, job) then
           return payload, job
         end
-        redis.call("rpush", KEYS[1], payload)
 
         for index = 2, #{LOOK_AHEAD} do
           payload = redis.call("lindex", KEYS[1], -index)
           if not payload then
             return nil
           end
-          local readable, next_job = pcall(published, payload)
-          if readable and next_job then
-            redis.call("lrem", KEYS[1], -1, payload)
-            return payload, next_job
+          job = read(payload)
+          if job and published(payload, job) then
+            return payload, job
           end
         end
 
@@ -61,13 +83,20 @@ module SolidJobs
         return nil
       end
     LUA
-    RESERVE = (TAKE + <<~LUA).freeze
-      local payload, job = take(ARGV[5])
-      if not payload then
-        return nil
+
+    # Replies nil without a job, {payload} for an entry that is not a job, and 0
+    # if this Engine already has a claim. It only asks for a job when it has
+    # none, so Redis has run an earlier call too late, after the Engine had given
+    # up waiting for its reply. A second claim would hide the first one.
+    RESERVE = (FIND + <<~LUA).freeze
+      if redis.call("exists", KEYS[2]) == 1 then
+        return 0
+      end
+      local payload, job = find(ARGV[5])
+      if not job then
+        return payload and {payload}
       end
 
-      redis.call("lpush", KEYS[2], payload)
       local attempt = redis.call("hincrby", KEYS[4], job["id"], 1)
       local metadata = {
         task_id = job["id"],
@@ -79,10 +108,17 @@ module SolidJobs
         attempt = attempt
       }
       redis.call("hset", KEYS[3], ARGV[3], cjson.encode(metadata))
+      redis.call("lpush", KEYS[2], payload)
+      redis.call("lrem", KEYS[1], -1, payload)
       return {payload, attempt}
     LUA
-    POP_READY = (TAKE + <<~LUA).freeze
-      return (take(ARGV[1]))
+    POP_READY = (FIND + <<~LUA).freeze
+      local payload, job = find(ARGV[1])
+      if not job then
+        return payload and {payload}
+      end
+      redis.call("lrem", KEYS[1], -1, payload)
+      return payload
     LUA
     REGISTER = <<~LUA.freeze
       local attempt = redis.call("hincrby", KEYS[2], ARGV[1], 1)
@@ -214,25 +250,26 @@ module SolidJobs
       @paused_refresh_at = 0.0
       @channel_index = 0
       @check_claimed = !!@claimed_key
+      @current_token = nil
+      @next_notices = {}
     end
 
     def next
       if @check_claimed
         @check_claimed = false
-        if (payload = @redis_pool.call("LINDEX", @claimed_key, -1))
-          return existing_claim(payload)
-        end
+        claim = existing_claim
+        return claim if claim
       end
 
       refresh_paused
       channels = @available_channels
-      return sleep(0.05) if channels.empty?
-
-      if @claimed_key
-        claim_reliable(channels)
-      else
-        claim_unreliable(channels)
+      if channels.empty?
+        sleep(0.05)
+        return
       end
+
+      claim = @claimed_key ? claim_reliable(channels) : claim_unreliable(channels)
+      claim || nil
     end
 
     def connection_failed!
@@ -241,10 +278,17 @@ module SolidJobs
 
     private
 
+    # The claim of a job that has left its channel, or false if it is not a job:
+    # Redis can read some that Ruby refuses.
     def record(payload, channel = nil, claim_token: nil, attempt: nil)
-      envelope = PublicationBarrier.strip(JSON.parse(payload))
-      channel ||= envelope.fetch("channel")
+      envelope, reason = Quarantine.read(payload)
+      channel ||= envelope["channel"] if envelope
+      reason ||= "missing_channel" unless channel
+      return set_aside(payload, reason, claimed: true, source: channel && Keyspace.channel(channel)) if reason
+
+      PublicationBarrier.strip(envelope)
       claim_token, attempt = register(envelope, channel) unless claim_token
+      @current_token = claim_token
       claim = ClaimRecord.new(
         channel: channel,
         payload: payload,
@@ -267,26 +311,58 @@ module SolidJobs
       claim
     end
 
-    def existing_claim(payload)
+    # The job that Redis has reserved for this Engine without its knowledge:
+    # the reply was lost, or the call ran late. Nil if the caller already has
+    # it: one that uses the backend directly can ask again too early.
+    def existing_claim
+      payload = @redis_pool.call("LINDEX", @claimed_key, -1)
+      return unless payload
+
       raw = @redis_pool.call("HGET", @claims_key, @processor_id)
-      if raw
-        metadata = JSON.parse(raw)
-        envelope = PublicationBarrier.strip(JSON.parse(payload))
-        if metadata["task_id"] == envelope["id"]
-          return ClaimRecord.new(
-            channel: envelope.fetch("channel"),
-            payload: payload,
-            envelope: envelope,
-            redis_pool: @redis_pool,
-            claimed_key: @claimed_key,
-            claims_key: @claims_key,
-            executor_field: @executor_field,
-            claim_token: metadata.fetch("claim_token"),
-            attempt: Integer(metadata.fetch("attempt")),
-          )
-        end
+      metadata = raw ? JSON.parse(raw) : {}
+      token = metadata["claim_token"]
+      return if token && token == @current_token
+
+      envelope, = Quarantine.read(payload)
+      return record(payload) unless token && envelope && metadata["task_id"] == envelope["id"]
+
+      record(payload, claim_token: token, attempt: Integer(metadata.fetch("attempt")))
+    end
+
+    # Moves what is not a job to the quarantine, from its channel (+source+) or
+    # from the claimed list. Without reliable_fetch, a claimed one is in no list.
+    # Returns false: the channel may have other jobs. Or nil if Redis refuses the
+    # quarantine: the entry stays in its channel, and the others have their turn.
+    def set_aside(payload, reason, claimed:, source:)
+      list = claimed ? @claimed_key : source
+      owner = claimed ? {claims: @claims_key, executor: @executor_field} : {}
+      if list
+        Quarantine.move(@config, list, payload, reason, **owner)
+      else
+        Quarantine.store(@config, source, payload, reason)
       end
-      record(payload)
+      notice(
+        :warn, "SolidJobs moved an entry of #{source || list} to the quarantine (#{reason}); " \
+               "inspect it with SolidJobs::QuarantinedTasks",
+      )
+      false
+    rescue SolidRedis::CommandError => error
+      raise unless list && source
+
+      Quarantine.postpone(@config, list, source, payload, **owner)
+      notice(
+        :error, "SolidJobs could not move an entry of #{source} to the quarantine (#{reason}), " \
+                "it stays there behind the jobs: #{error.class}: #{error.message}",
+      )
+      nil
+    end
+
+    def notice(level, message)
+      now = Utilities.monotonic_seconds
+      return if now < @next_notices.fetch(level, 0.0)
+
+      @next_notices[level] = now + NOTICE_INTERVAL
+      @config.logger.public_send(level, message)
     end
 
     def register(envelope, channel)
@@ -330,7 +406,7 @@ module SolidJobs
     def claim_reliable(channels)
       ordered_sources(channels).each do |source|
         claim = claim_now(source)
-        return claim if claim
+        return claim unless claim.nil?
       end
       sleep(TIMEOUT)
       nil
@@ -338,8 +414,15 @@ module SolidJobs
 
     def claim_unreliable(channels)
       ordered_sources(channels).each do |source|
-        payload = pop_ready(source)
-        return record(payload, @channel_names.fetch(source)) if payload
+        reply = pop_ready(source)
+        next unless reply
+
+        claim = if reply.is_a?(Array)
+          set_aside(reply.first, Quarantine.reason(reply.first), claimed: false, source: source)
+        else
+          record(reply, @channel_names.fetch(source))
+        end
+        return claim unless claim.nil?
       end
       sleep(TIMEOUT)
       nil
@@ -376,8 +459,11 @@ module SolidJobs
         )
       end
       return unless result
+      return existing_claim if result == 0
 
       payload, attempt = result
+      return set_aside(payload, Quarantine.reason(payload), claimed: false, source: source) unless attempt
+
       record(
         payload,
         @channel_names.fetch(source),

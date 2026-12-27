@@ -43,7 +43,7 @@ module SolidJobs
       snapshot = Utilities.shareable_copy(
         config.ractor_snapshot.merge(started_at: @started_at),
       )
-      Recovery.call(config: config)
+      Recovery.call(config: config, starting: true)
       barrier = StartupBarrier.new(config.concurrency + 2)
       heartbeat_ready = barrier.channel
       @heartbeat = Ractor.new(snapshot, heartbeat_ready) do |settings, ready|

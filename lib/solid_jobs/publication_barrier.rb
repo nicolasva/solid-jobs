@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "digest/sha1"
 require "securerandom"
 
 module SolidJobs
@@ -37,6 +38,13 @@ module SolidJobs
         *entries.map(&:key),
         *entries.map(&:owner),
       )
+    end
+
+    # What names the barrier of a job, as in Claim::FIND. Without a publication
+    # field (a version before 0.5.0, another program), the bytes of the job do.
+    def publication_of(envelope, payload)
+      publication = envelope[FIELD]
+      publication.is_a?(String) ? publication : Digest::SHA1.hexdigest(payload)
     end
 
     def strip(envelope)

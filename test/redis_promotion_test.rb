@@ -4,6 +4,7 @@ require_relative "test_helper"
 require_relative "support/redis_test_server"
 require_relative "support/redis_fault_proxy"
 require_relative "support/reliability_test_support"
+require_relative "support/liveness_test_support"
 require "logger"
 require "rbconfig"
 require "stringio"
@@ -66,6 +67,8 @@ end
 # READY or to the quarantine. IDs B1-B29 refer to the P0-B test table of
 # docs/specs/solidjobs-0.6.1/IMPLEMENTATION-PLAN.md.
 class RedisPromotionTest < Minitest::Test
+  include LivenessTestSupport
+
   PLANNED = SolidJobs::Keyspace::PLANNED
   RETRIES = SolidJobs::Keyspace::RETRIES
   QUARANTINE_RAW = "solid_jobs:quarantine:raw"
@@ -358,12 +361,15 @@ class RedisPromotionTest < Minitest::Test
   def test_unexpected_recovery_error_does_not_stop_promotion
     plan(envelope("despite-recovery"))
     config = timer_blueprint
+    write_lasting_beat(config.identity)
 
     override_singleton_method(SolidJobs::Recovery, :call, ->(**) { raise "recovery exploded" }) do
-      run_timer(config) do |thread|
-        assert wait_for(5) { ready_ids == ["despite-recovery"] }, "due job not promoted while Recovery fails"
-        sleep 0.3
-        assert thread.alive?, "scheduler thread died"
+      with_beat_interval(0) do
+        run_timer(config) do |thread|
+          assert wait_for(5) { ready_ids == ["despite-recovery"] }, "due job not promoted while Recovery fails"
+          sleep 0.3
+          assert thread.alive?, "scheduler thread died"
+        end
       end
     end
     assert_equal 1, @log.string.scan(/recovery exploded/).size, @log.string

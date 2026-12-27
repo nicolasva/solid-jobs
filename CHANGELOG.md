@@ -2,6 +2,57 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0] - 2026-12-27
+
+Upgrade if several servers share a Redis: after an outage of Redis of more than a
+minute, versions up to 0.8.0 run their current jobs a second time. Read the first point
+before you upgrade.
+
+### Changed
+
+- **The jobs of a crashed server come back after 10 to 25 seconds on the same host, no
+  longer at once.** A server is gone when it has missed three beats and its process is no
+  longer there. Until now the second condition was enough, and a server in another
+  container with the same host name could lose its jobs while it was running them. For the other
+  hosts, nothing changes: about a minute. See "When a server is gone" in
+  `docs/reliability.md`.
+- A server that starts takes back the jobs of the crashed servers of its own host only.
+  Its scheduler does the same for the other hosts, once its own beats have reached Redis
+  for 15 seconds.
+- `SolidJobs::QuarantinedTasks` also lists entries of channels and of crashed servers, with
+  two new reasons, `missing_id` and `missing_channel`. Their `source` is the name of the
+  list.
+- A Redis user whose commands are allowed one by one also needs `PTTL` and `LLEN`. Without
+  them, a server runs, but the jobs of the crashed ones do not come back; its log says so.
+- `SolidJobs::Backends::Redis#claim` returns `nil` until the previous job that it has given
+  for this channel is settled. It gave a second one, and the first could no longer be
+  completed.
+
+### Fixed
+
+- **An outage of Redis of more than a minute no longer makes servers run their current jobs
+  twice.** No beat was left, so each server took all the others for dead, and gave the jobs
+  that they were running back to their channels. An older server still does it: this only
+  holds once all of them have this version.
+- A server whose clock is more than a minute late no longer loses its current jobs to the
+  others. Only Redis measures how long a server has been silent.
+- **A job without an `id` no longer ends the Engine that takes it.** Two such jobs were
+  enough to stop a server with two Engines. It goes to the quarantine.
+- An entry of a channel that is not valid JSON is no longer deleted, but goes to the
+  quarantine. If Redis refuses that, for example to a user without the right to
+  `solid_jobs:quarantine:*`, it stays in the channel, behind the jobs.
+- An entry that is not a job, in the list of a crashed server, no longer keeps the jobs of
+  all crashed servers from coming back. It goes to the quarantine; it was deleted.
+- A job that Redis refuses to give back to its channel, because this key is not a list, is
+  no longer deleted. The other jobs come back, and the server starts.
+- **A server whose channels are all paused no longer loses its Engines.** Nothing ran after
+  the resume until it was started again.
+- Jobs no longer stay behind when Redis runs a reservation after the Engine has given up
+  waiting for it. They only ran once the server had ended.
+- A server that was taken for dead by mistake keeps the jobs that it reserves meanwhile.
+- A job of a crashed server no longer waits for another 30 seconds when the reply of Redis
+  is lost.
+
 ## [0.8.0] - 2026-12-27
 
 Read the first two points before you upgrade if `config.backends` names a Redis with

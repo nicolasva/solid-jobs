@@ -5,6 +5,7 @@ require_relative "support/redis_test_server"
 require_relative "support/redis_fault_proxy"
 require_relative "support/reliability_test_support"
 require_relative "support/integration_jobs"
+require_relative "support/liveness_test_support"
 require "rbconfig"
 
 class FailingTelemetryInstrumenter
@@ -33,6 +34,8 @@ class GracefulJob
 end
 
 class IntegrationTest < Minitest::Test
+  include LivenessTestSupport
+
   def setup
     super
     SolidJobs.testing!(:disable)
@@ -436,6 +439,7 @@ class IntegrationTest < Minitest::Test
     Process.kill("KILL", pid)
     Process.wait(pid)
     pid = nil
+    silence_all_servers
     result = SolidJobs::Recovery.call(config: @config)
 
     assert_equal 1, result.result
@@ -473,6 +477,7 @@ class IntegrationTest < Minitest::Test
     Process.kill("KILL", pid)
     Process.wait(pid)
     pid = nil
+    silence_all_servers
     SolidJobs::Recovery.call(config: @config)
     recovered = JSON.parse(@config.redis_pool.call("LINDEX", "solid_jobs:channel:default", -1))
     assert_equal job_id, recovered["id"]
@@ -540,6 +545,7 @@ class IntegrationTest < Minitest::Test
     Process.kill("KILL", pid)
     Process.wait(pid)
     pid = nil
+    silence_all_servers
     recovered = SolidJobs::Recovery.call(config: @config).result
     total = @config.redis_pool.call("LLEN", "solid_jobs:channel:default") +
       scan_keys("solid_jobs:node:*:claimed:*").sum { |key| @config.redis_pool.call("LLEN", key) }

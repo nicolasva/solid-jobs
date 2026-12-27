@@ -322,8 +322,8 @@ module SolidJobs
     end
   end
 
-  # A member of PLANNED or RETRIES that could not be read as a job, moved
-  # byte for byte out of the scheduler's way.
+  # An entry of PLANNED, RETRIES, a channel or a claimed list that could not be
+  # read as a job, moved out of the way byte for byte.
   class QuarantinedTask
     attr_reader :id, :raw, :metadata
 

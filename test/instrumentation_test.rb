@@ -232,8 +232,14 @@ class InstrumentationTest < Minitest::Test
       case command
       when "SCAN"
         ["0", [claimed_key]]
+      when "PTTL"
+        -2
       when "HGET"
         nil
+      when "LLEN"
+        1
+      when "LINDEX"
+        '{"id":"job","task":"AnyJob","channel":"default","arguments":[]}'
       when "EVAL"
         raise SolidRedis::ConnectionError, "recovery unavailable"
       end
@@ -251,22 +257,23 @@ class InstrumentationTest < Minitest::Test
     assert_empty recorder.events
   end
 
-  def test_malformed_recovered_payload_does_not_change_recovery_result
+  def test_malformed_recovered_payload_is_quarantined_and_not_recovered
     recorder = RecordingInstrumenter.new
     output = StringIO.new
     claimed_key = SolidJobs::Keyspace.claimed("remote:999999:dead", 0)
-    replies = ["not-json", nil]
     redis_pool = Object.new
     redis_pool.define_singleton_method(:call) do |command, *_arguments|
       case command
       when "SCAN"
         ["0", [claimed_key]]
+      when "PTTL"
+        -2
       when "HGET"
         nil
-      when "EVAL"
-        replies.shift
-      when "DEL"
+      when "LLEN", "EVAL"
         1
+      when "LINDEX"
+        "not-json"
       end
     end
     config = Struct.new(:redis_pool, :instrumenter, :identity, :logger).new(
@@ -276,9 +283,10 @@ class InstrumentationTest < Minitest::Test
       Logger.new(output),
     )
 
-    assert_equal 1, SolidJobs::Recovery.new(config: config).call
-    assert_empty recorder.events
-    assert_match(/telemetry failed/, output.string)
+    assert_equal 0, SolidJobs::Recovery.new(config: config).call
+    assert_equal [["job.quarantined", "invalid_json", claimed_key]],
+                 (recorder.events.map { |name, payload| [name, *payload.values_at(:reason, :source)] })
+    refute_match(/telemetry failed/, output.string)
   end
 
   def test_process_observations_cache_success_and_report_stale_after_failure

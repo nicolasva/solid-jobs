@@ -174,13 +174,16 @@ end
 override, or if the delay is not finite, SolidJobs uses capped exponential
 backoff with equal jitter.
 
-### Quarantined scheduled tasks
+### Quarantined tasks
 
-A planned or retrying entry that the scheduler cannot read as a task (invalid
-JSON, not an object, invalid `task` or `arguments`, or an envelope that cannot
-be encoded again) is moved byte for byte to a quarantine instead of being run
-or dropped. The scheduler emits `job.quarantined` and keeps promoting other
-tasks.
+An entry that cannot be read as a task is moved byte for byte to a quarantine
+instead of being run or dropped, and `job.quarantined` is emitted. The other tasks
+go on. This concerns:
+
+- a planned or retrying entry: invalid JSON, not an object, invalid `task` or
+  `arguments`, or an envelope that cannot be encoded again;
+- an entry of a channel, or of the claims of a crashed server: invalid JSON, not
+  an object, or no `id`.
 
 ```ruby
 quarantine = SolidJobs::QuarantinedTasks.new
@@ -188,8 +191,8 @@ quarantine.size
 quarantine.each do |entry|
   entry.id      # quarantine ID
   entry.raw     # exact stored bytes
-  entry.reason  # "invalid_json", "not_an_object", "invalid_task", ...
-  entry.source  # "solid_jobs:planned" or "solid_jobs:retries"
+  entry.reason  # "invalid_json", "not_an_object", "invalid_task", "missing_id", ...
+  entry.source  # where it was: "solid_jobs:planned", "solid_jobs:channel:default", ...
   entry.job_id  # when it could be read
 end
 
@@ -210,15 +213,17 @@ SolidJobs provides **at-least-once** delivery. An executor atomically claims a
 task before execution and completes the claim only after `execute_task` returns.
 If Redis is away at that moment, the executor completes the claim once Redis is
 back, without running the task again. Graceful shutdown requeues unfinished
-tasks. Claims owned by a crashed node are recovered into their original
-channels.
+tasks. The tasks of a server that has crashed go back to their channels after 10
+to 25 seconds if another server runs on the same host, or as soon as one starts
+there later, and after about a minute otherwise. Give each container its own host
+name: a server cannot tell whether a process of another container is still alive.
 
 A process can still crash after an application side effect and before claim
 completion. The recovered task then runs again. Tasks must be idempotent or use
 application-level deduplication when duplicate effects are unsafe.
 
 See [docs/reliability.md](docs/reliability.md) for the state machine, claim
-fencing, recovery rules, and Ruby Ractor caveats.
+fencing, when a server is taken for a dead one, and Ruby Ractor caveats.
 
 ## SolidEngine backend (SolidRedis or SolidEngine)
 

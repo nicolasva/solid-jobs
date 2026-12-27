@@ -4,91 +4,165 @@ require "json"
 require "socket"
 
 module SolidJobs
+  # Takes back the jobs claimed by nodes that are gone.
+  #
+  # +except+ names a node that the caller knows to be alive, whatever its last
+  # beat says. A server that is +starting+ takes back what its own identity left
+  # behind, and leaves the nodes of the other hosts to its scheduler. +report+
+  # receives the errors of the scheduler, which logs them now and then.
   class Recovery < Service::Base
     CLAIMED_PATTERN = "#{Keyspace::PREFIX}:node:*:claimed:*".freeze
+
+    # KEYS: claimed list, channel, publication barrier, claims of the node.
+    # ARGV: payload, barrier owner, barrier TTL (ms), executor.
     # The payload is moved as it is: cjson would change its numbers and its
-    # empty lists. Without a publication field (a version before 0.5.0, another
-    # program), its barrier is named after its bytes, as in Claim::TAKE.
+    # empty lists. It leaves the claimed list last, because Lua has no rollback.
+    # Sent again after a lost reply, the call finds its own barrier.
     RESTORE_ONE = <<~LUA.freeze
-      local payload = redis.call("rpop", KEYS[1])
-      if payload then
-        local envelope = cjson.decode(payload)
-        local publication = envelope["#{PublicationBarrier::FIELD}"] or redis.sha1hex(payload)
-        redis.call(
-          "set",
-          ARGV[1] .. publication,
-          ARGV[3],
-          "PX",
-          ARGV[2]
-        )
-        redis.call("rpush", "#{Keyspace::PREFIX}:channel:" .. envelope["channel"], payload)
-        return {payload, publication, ARGV[3]}
+      if redis.call("lindex", KEYS[1], -1) == ARGV[1] then
+        redis.call("set", KEYS[3], ARGV[2], "PX", ARGV[3])
+        redis.call("rpush", KEYS[2], ARGV[1])
+        redis.call("rpop", KEYS[1])
+        if redis.call("exists", KEYS[1]) == 0 then
+          redis.call("hdel", KEYS[4], ARGV[4])
+        end
+        return 1
       end
+      if redis.call("get", KEYS[3]) == ARGV[2] then
+        return 1
+      end
+      return 0
     LUA
 
-    # Takes back the jobs claimed by nodes that are gone. +except+ names a node
-    # that the caller knows to be alive, whatever its last beat says.
+    # Three missed beats, in seconds.
+    def self.patience
+      3 * Heartbeat::INTERVAL
+    end
+
+    # The seconds since the last beat of a node, infinite without any. Redis
+    # measures them, because the clocks of two hosts can differ. Only a beat
+    # that was cut before its EXPIRE has no time limit.
+    def self.silence(config, identity)
+      key = Keyspace.node(identity)
+      left = Integer(config.redis_pool.call("PTTL", key))
+      return Heartbeat::TTL - left / 1_000.0 unless left.negative?
+
+      beat = config.redis_pool.call("HGET", key, "beat")
+      beat ? Time.now.to_f - Float(beat) : Float::INFINITY
+    end
+
     def call
       recovered = 0
-      scan_keys.each do |key|
-        node_key = key.split(":claimed:", 2).first
-        identity = node_key.delete_prefix("#{Keyspace::PREFIX}:node:")
-        next if identity == @except || alive?(identity)
+      claimed_lists.each do |identity, lists|
+        next if identity == @except || !gone?(identity)
 
-        while (restored = @config.redis_pool.call(
-          "EVAL", RESTORE_ONE, 1, key,
-          Keyspace::PUBLICATION_PREFIX, PublicationBarrier::TIMEOUT_MS, SecureRandom.hex(16),
-        ))
-          payload, publication, owner = restored
-          recovered += 1
-          Instrumentation.emit(@config, :recovered, payload)
-          release_publication(publication, owner)
+        lists.each do |list, executor|
+          recovered += restore(list, identity, executor)
+        rescue SolidRedis::CommandError => error
+          refused(list, error)
         end
-        @config.redis_pool.call("DEL", key)
-        @config.redis_pool.call("DEL", Keyspace.claims(identity))
+      rescue SolidRedis::CommandError => error
+        refused(Keyspace.node(identity), error)
       end
       recovered
     end
 
     private
 
-    def release_publication(publication, owner)
-      entry = PublicationBarrier.prepare(publication: publication, owner: owner)
-      PublicationBarrier.release(@config.redis_pool, [entry])
+    # Its beat has expired. Or its process is no longer on this host, and it has
+    # missed three beats: two containers can have the same host name, and each
+    # one only sees its own processes.
+    def gone?(identity)
+      return true if @starting && identity == @config.identity
+
+      silence = Recovery.silence(@config, identity)
+      return true if silence >= Recovery.patience && process_gone?(identity)
+
+      silence >= Heartbeat::TTL && !@starting
+    end
+
+    def process_gone?(identity)
+      hostname, pid = identity.split(":", 3)
+      return false unless hostname == Socket.gethostname
+
+      ::Process.kill(0, Integer(pid))
+      false
+    rescue Errno::ESRCH
+      true
+    rescue Errno::EPERM
+      false
+    end
+
+    # Only as many jobs as the list has now: a node that is judged dead by
+    # mistake goes on taking some.
+    def restore(list, identity, executor)
+      restored = 0
+      Integer(@config.redis_pool.call("LLEN", list)).times do
+        payload = @config.redis_pool.call("LINDEX", list, -1)
+        break unless payload
+
+        restored += 1 if restore_one(list, payload, Keyspace.claims(identity), executor)
+      end
+      restored
+    end
+
+    def restore_one(list, payload, claims, executor)
+      envelope, reason = Quarantine.read(payload)
+      reason ||= "missing_channel" unless envelope&.fetch("channel", nil).is_a?(String)
+      if reason
+        Quarantine.move(@config, list, payload, reason, claims: claims, executor: executor)
+        report([:quarantined, list], :warn, "SolidJobs moved an entry of #{list} to the quarantine (#{reason}); " \
+                                            "inspect it with SolidJobs::QuarantinedTasks")
+        return false
+      end
+
+      barrier = PublicationBarrier.prepare(publication: PublicationBarrier.publication_of(envelope, payload))
+      moved = Utilities.idempotent_call(
+        @config.redis_pool,
+        "EVAL", RESTORE_ONE, 4, list, Keyspace.channel(envelope["channel"]), barrier.key, claims,
+        payload, barrier.owner, PublicationBarrier::TIMEOUT_MS, executor,
+      )
+      return false unless Integer(moved) == 1
+
+      Instrumentation.emit(@config, :recovered, envelope)
+      release_publication(barrier)
+      true
+    end
+
+    def release_publication(barrier)
+      PublicationBarrier.release(@config.redis_pool, [barrier])
     rescue SolidRedis::ConnectionError, SolidRedis::CommandError => error
       @config.logger.warn(
         "SolidJobs recovery barrier release failed; waiting for expiry: #{error.class}: #{error.message}",
       )
     end
 
-    def alive?(identity)
-      hostname, pid = identity.split(":", 3)
-      return false if hostname == Socket.gethostname && !process_alive?(Integer(pid))
-
-      beat = @config.redis_pool.call("HGET", Keyspace.node(identity), "beat")
-      beat && Time.now.to_f - Float(beat) < Heartbeat::TTL
+    # A list that Redis refuses to move, or a node that it refuses to judge, does
+    # not stop the others.
+    def refused(key, error)
+      report([:refused, key], :error, "SolidJobs could not give back the jobs of #{key}, they stay there: " \
+                                      "#{error.class}: #{error.message}")
     end
 
-    def process_alive?(pid)
-      ::Process.kill(0, pid)
-      true
-    rescue Errno::ESRCH
-      false
-    rescue Errno::EPERM
-      true
+    def report(key, level, message)
+      @report ? @report.call([:recovery, *key], level, message) : @config.logger.public_send(level, message)
     end
 
-    def scan_keys
+    # The claimed lists of each node, with their executor.
+    def claimed_lists
       cursor = "0"
-      keys = []
+      lists = Hash.new { |hash, identity| hash[identity] = {} }
       loop do
         cursor, found = @config.redis_pool.call(
           "SCAN", cursor, "MATCH", CLAIMED_PATTERN, "COUNT", 100,
         )
-        keys.concat(found)
+        found.each do |list|
+          node, executor = list.split(":claimed:", 2)
+          lists[node.delete_prefix("#{Keyspace::PREFIX}:node:")][list] = executor
+        end
         break if cursor == "0"
       end
-      keys
+      lists
     end
   end
 end

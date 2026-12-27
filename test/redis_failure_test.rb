@@ -374,18 +374,19 @@ class RedisFailureTest < Minitest::Test
     SolidJobs::Timer.new(@config).enqueue_due(Time.now.to_f + 3_600) # promotes the retry
     claim = SolidJobs::Claim.new(@config, identity: "host:1:y", processor_id: 0).next
     claim.requeue
-    @direct.call("LPUSH", SolidJobs::Keyspace.claimed("host:1:z", 0), @direct.call("LINDEX", CHANNEL, 0))
+    @direct.call("LPUSH", SolidJobs::Keyspace.claimed("host:1:z", 0), @direct.call("LINDEX", CHANNEL, 0), "not a job")
     SolidJobs::Recovery.call(config: @config)
     SolidJobs::Backends::Redis.new(config: @config).retry_job(claim)
     SolidJobs::RetryingTasks.new(config: @config).first.remove
     SolidJobs::Channel.new("default", config: @config).first.remove
 
     assert_equal(
-      %w[ACK PROMOTE QUARANTINE RELEASE REQUEUE ZADD:retries ZADD:discarded ZREM ZREMRANGEBYRANK ZREMRANGEBYSCORE].sort,
+      %w[ACK FROM_LIST PROMOTE QUARANTINE RELEASE REQUEUE RESTORE_ONE ZADD:retries ZADD:discarded ZREM ZREMRANGEBYRANK
+         ZREMRANGEBYSCORE].sort,
       declared.uniq.sort,
     )
     assert_empty plain & declared
-    assert_empty %w[RESERVE RESTORE_ONE LPUSH LREM] - plain
+    assert_empty %w[RESERVE LPUSH LREM] - plain
   end
 
   def test_a_beat_and_the_removal_of_a_node_are_safe_to_repeat_except_for_the_counters
@@ -426,6 +427,20 @@ class RedisFailureTest < Minitest::Test
 
     assert_equal({processed: 3, failed: 0}, stop_engine)
     refute @proxy.drop_pending?
+  end
+
+  # N-07: the Engine gives up waiting and asks again, then Redis runs the first
+  # call. The job that it took stayed behind until the end of the server.
+  def test_a_reservation_that_redis_runs_late_leaves_no_job_behind
+    @direct.call("SCRIPT", "LOAD", SolidJobs::Claim::RESERVE)
+    10.times { publish("CountedJob", 0.1) }
+    @proxy.delay_next_request_for_argument!(SolidJobs::Claim::RESERVE_SHA, 0.8) # the Engine waits for 0.5 s
+    start_engine
+    wait_until { runs == 10 && settled? }
+
+    assert_equal({processed: 10, failed: 0}, stop_engine)
+    refute @proxy.late_request_pending?
+    refute_match(/rejected stale completion/, @log.string)
   end
 
   # --- J4: the replies of a publication -------------------------------------
@@ -574,6 +589,7 @@ class RedisFailureTest < Minitest::Test
     scripts = {
       SolidJobs::Claim => %i[RESERVE ACK REQUEUE REGISTER], SolidJobs::Timer => %i[PROMOTE QUARANTINE],
       SolidJobs::Recovery => %i[RESTORE_ONE], SolidJobs::PublicationBarrier => %i[RELEASE],
+      SolidJobs::Quarantine => %i[FROM_LIST],
     }.flat_map do |owner, names|
       names.flat_map { |name| [owner.const_get(name), Digest::SHA1.hexdigest(owner.const_get(name))].map { |key| [key, name.to_s] } }
     end.to_h

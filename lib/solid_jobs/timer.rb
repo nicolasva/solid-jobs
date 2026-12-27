@@ -81,6 +81,7 @@ module SolidJobs
       @resume = {}
       @notices = {}
       @connection_warned = false
+      @heard_since = nil
     end
 
     def enqueue_due(now = Time.now.to_f)
@@ -93,7 +94,7 @@ module SolidJobs
     def run(stop:)
       until stop.call
         @connection_warned = false
-        guarded(:recovery) { Recovery.call(config: @config, except: @config.identity) }
+        guarded(:recovery) { recover }
         guarded(:promotion) { enqueue_due }
         interruptible_sleep(randomized_interval, stop)
       end
@@ -103,6 +104,19 @@ module SolidJobs
 
     private
 
+    # Other nodes are only judged by a server whose own beat has reached Redis
+    # for some time. After an outage, or when Redis refuses all beats, every
+    # node looks dead, and those that live need a moment to beat again.
+    def recover
+      silence = Recovery.silence(@config, @config.identity)
+      return @heard_since = nil if silence >= Recovery.patience
+
+      @heard_since ||= Utilities.monotonic_seconds
+      return if Utilities.monotonic_seconds - @heard_since < Recovery.patience
+
+      Recovery.call(config: @config, except: @config.identity, report: method(:log_limited))
+    end
+
     # Each phase fails alone: an error in Recovery does not delay promotion.
     # A connection error is logged once per tick, as before the phases were
     # split.
@@ -111,6 +125,7 @@ module SolidJobs
     rescue ExecutionHalt
       raise
     rescue SolidRedis::ConnectionError => error
+      @heard_since = nil
       return if @connection_warned
 
       @connection_warned = true
@@ -317,7 +332,7 @@ module SolidJobs
 
     def quarantine(collection, raw, reason, now)
       id = SecureRandom.uuid
-      metadata = quarantine_metadata(collection, raw, reason)
+      metadata = Quarantine.describe(collection, raw, reason)
       pending = UnconfirmedQuarantine.new(id, metadata, reason, collection)
       result = begin
         evaluate(
@@ -343,47 +358,12 @@ module SolidJobs
     end
 
     def announce_quarantine(pending)
-      metadata = pending.metadata
-      Instrumentation.emit(
-        @config, :quarantined,
-        {"id" => metadata["job_id"], "channel" => metadata["channel"], "task" => metadata["task"]},
-        quarantine_id: pending.id, reason: pending.reason, source: pending.source,
-      )
+      Quarantine.announce(@config, pending.id, pending.metadata)
       log_limited(
         [:quarantined, pending.source], :warn,
         "SolidJobs moved a malformed member of #{pending.source} to the quarantine (#{pending.reason}); " \
         "inspect it with SolidJobs::QuarantinedTasks",
       )
-    end
-
-    # Only a fixed reason code and identifiers that are valid text are kept:
-    # the exact bytes are stored apart, and parser messages can quote them.
-    def quarantine_metadata(collection, raw, reason)
-      metadata = {
-        "source" => collection,
-        "reason" => reason,
-        "quarantined_ms" => Utilities.realtime_milliseconds,
-      }
-      parsed = begin
-        JSON.parse(raw)
-      rescue JSON::ParserError, EncodingError
-        nil
-      end
-      return metadata unless parsed.is_a?(Hash)
-
-      {"job_id" => parsed["id"], "channel" => parsed["channel"], "task" => parsed["task"]}.each do |field, value|
-        value = readable(value)
-        metadata[field] = value unless value.nil?
-      end
-      metadata
-    end
-
-    def readable(value)
-      return value if value.is_a?(Integer)
-      return unless value.is_a?(String)
-
-      text = value.encoding == Encoding::UTF_8 ? value : value.dup.force_encoding(Encoding::UTF_8)
-      text if text.valid_encoding?
     end
 
     def encode(envelope)

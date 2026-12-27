@@ -45,7 +45,7 @@ state. A delayed or revived executor cannot complete or requeue a newer claim.
 The envelope retains its canonical `channel`, allowing another node to restore
 it, byte for byte, after its owner dies. Recovery uses node liveness and
 heartbeat, never claim age alone, so a legitimate long-running task is not
-stolen.
+stolen. See "When a server is gone" below.
 
 ## Failure boundaries
 
@@ -63,26 +63,67 @@ stolen.
 This design favors no task loss over duplicate suppression. Exactly-once side
 effects require application-level idempotency.
 
-Known gaps of 0.8.0, which older versions have as well, reproduced by an audit
-(`docs/specs/solidjobs-0.6.1/HEAD-AUDIT.md`) and to be closed by later
-versions:
+Known gaps, which older versions have as well, to be closed by later versions:
 
-- a malformed READY or claimed payload is destroyed by reservation or
-  Recovery (C02, R04a);
-- a reservation that Redis only runs once the Engine has given up waiting for
-  its reply can leave tasks in a live node's claimed list, where nothing
-  recovers them (N-07);
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
-- Recovery can erase a reservation made by a node it wrongly judged dead
-  (R04d);
 - a `retry_delay` or final-failure callback that raises, or an error whose
-  `message` method raises, stops the Engine while its claim is kept (R02c).
+  `message` method raises, stops the Engine while its claim is kept (R02c);
+- a task that ends its server each time, for example because it takes all the
+  memory, comes back without a limit.
 
 An Engine only reads the Redis of `config.redis`. A server therefore refuses to
 start when one of its channels is in another one (B01, since 0.8.0): its tasks
 would wait there for ever. A program that only publishes is not checked, and the
 other Redis needs its own servers. See "A second Redis" in the README.
+
+## When a server is gone
+
+Each server writes a beat every 5 seconds, and Redis forgets it after 60. The
+schedulers of the other servers read how long a server has been silent, and give
+the tasks that it had taken back to their channels when:
+
+- it has been silent for 60 seconds, or
+- it has been silent for 15 seconds, that is three beats, and its process is no
+  longer on this host.
+
+So the tasks of a server that has crashed come back after 10 to 25 seconds if
+another server runs on the same host, and after about a minute otherwise. A
+clean stop does not have to wait: it gives its tasks back itself.
+
+- **Only Redis measures the silence.** The clocks of the hosts do not matter.
+- **A server first makes sure that beats arrive.** It only judges the others once
+  its own beats have reached Redis for 15 seconds without an interruption. After
+  an outage of Redis, all servers look dead, and those that live need a moment to
+  beat again.
+- **A server that starts** takes back the tasks of the servers of its own host
+  that are gone. It leaves the other hosts to its scheduler, for the same reason.
+- **`SolidJobs.recovery!` judges at once**, without these precautions. Do not call it
+  right after an outage of Redis.
+- **One task is moved at a time**, by a script that checks that it is still there.
+  Two servers that recover the same node never give a task back twice, and a
+  reservation that this node makes meanwhile stays.
+- **A task that Redis refuses to move stays claimed**, for example when the key of
+  its channel is not a list. An error is logged at most once per minute, the
+  other tasks come back, and this one is tried again at each tick.
+
+Silence is no proof of death. A server that still works is taken for a dead one,
+and the tasks that it is running start a second time, when:
+
+- it alone cannot reach Redis for more than 60 seconds, while the others can;
+- its machine is suspended for more than 60 seconds, and goes on afterwards;
+- it shares its host name with another container, which does not see its process,
+  and is silent for more than 15 seconds; an outage of Redis of 15 seconds is
+  enough if the other container starts right after it. Give each container its own
+  host name, as Docker and Kubernetes do unless they are told otherwise.
+
+When such a server ends one of these tasks, its claim token is out of date: it
+cannot complete the new claim, and logs `Claim fencing rejected stale completion`.
+No timeout can exclude this second run, so tasks have to be idempotent.
+
+Up to 0.8.0, an outage of Redis of more than a minute was enough: each server
+took back the tasks that all the others were running. So was a clock one minute
+late. And a server whose process was not visible was taken for dead at once.
 
 ## When the reply of Redis is lost
 
@@ -99,9 +140,11 @@ is not sent again unless it is safe to repeat. It raises
   and the task is retried according to its options. Send a write that may run
   twice with `idempotent_call`: it is sent again, as all of them were before.
 - **SolidJobs itself** only sends again what it can repeat without harm: the
-  completion of a task, its requeue, its retry, its promotion. It never repeats a
-  reservation. The Engine looks at its own claimed list instead, and finds the
-  task that Redis has reserved for it.
+  completion of a task, its requeue, its retry, its promotion, its recovery. It
+  never repeats a reservation. The Engine looks at its own claimed list instead,
+  and finds the task that Redis has reserved for it. Redis can also run the
+  reservation later, once the Engine has asked again: it then reserves nothing if
+  the Engine already has a task, and the Engine finds this one next otherwise.
 
 Up to 0.6.2, every write was sent again. A task could be stored twice without an
 error, and an Engine could reserve two tasks and forget the first one until its
@@ -131,8 +174,8 @@ with a requeue.
   is sent only once. If it fails, the task may be lost, and an error is logged.
 
 Delivery stays at-least-once. After a long outage, a task can still run again:
-- the outage was longer than the heartbeat TTL (60 s), so another node judged this
-  one dead;
+- the outage only concerned this server and was longer than the heartbeat TTL
+  (60 s), so another node judged this one dead;
 - Redis had stored the retry but its reply was lost, and the outage was longer than
   the retry delay: the retry may already have been promoted when it is stored again.
 
@@ -214,6 +257,15 @@ time, and the job ID and channel when they can be read in
 quote payload bytes. `SolidJobs::QuarantinedTasks` lists, deletes and
 requeues the entries; `IntegrityCheck` reports them as `QUARANTINED`.
 
+The same quarantine receives what the Engines find in a channel, and Recovery in
+a claimed list, that is not a task: invalid JSON, not an object, or no `id` (and
+for Recovery no `channel`). Redis and Ruby both have to be able to read a task,
+and they do not refuse the same JSON: Ruby stops at 100 nested levels, and Redis
+does not read half of a surrogate pair. An entry with an invalid `task` or
+`arguments` is taken as a task there, and fails like any other. With
+`reliable_fetch = false`, an entry that only Ruby refuses is lost if the server
+ends before it has written it to the quarantine, or if Redis refuses to store it.
+
 **Held entries.** A due task whose channel now routes to a backend outside the
 primary Redis keyspace is not migrated: it stays in its set, the read offset
 moves past it, and `job.promotion_blocked` is emitted at most once per task per
@@ -235,12 +287,15 @@ behind it can wait one more tick.
 **Redis ACLs.** A restricted Redis user needs two key families that 0.6.0 did
 not use: `solid_jobs:quarantine:*` and, when a Redis backend has its own
 `url:`, `solid_jobs:probe:*`. Without the first, malformed entries stay in
-their set and the other due tasks are still promoted. Without the second, the
+their set or, behind the tasks, in their channel; the other tasks are still
+promoted and run, and the log names the refusal. Without the second, the
 due tasks of that backend are held, and the other ones are promoted. A warning
 names the backend and the keys to allow. The scheduler compares the keyspaces
 again after 30 seconds, so the held tasks leave their set once the ACL is
 corrected. A server that starts makes the same comparison: without an answer it
-starts, with this warning. A user whose commands are allowed one by one also needs `PTTL`.
+starts, with this warning. A user whose commands are allowed one by one also
+needs `PTTL` and `LLEN`: without them, the tasks of crashed servers do not come
+back, and the log names the command.
 
 **Rolling upgrades.** A 0.6.0 scheduler still removes due entries before
 publishing them. Both versions can run side by side: when a 0.6.0 node wins a
@@ -268,7 +323,8 @@ Recovery takes back the tasks of a node without a beat, so no Engine may claim
 one earlier. A server that cannot write this beat does not start, and a start
 that is aborted removes its node. The scheduler of a running server never takes
 back the tasks of its own node, even if its last beat has expired (a suspended
-process, a long outage of Redis).
+process, a long outage of Redis). When every channel of a server is paused, its
+Engines wait, and look again every 5 seconds.
 
 ## Ruby versions and Ractors
 
