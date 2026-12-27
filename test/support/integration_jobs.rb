@@ -30,3 +30,32 @@ class AckWindowInterceptor
     result
   end
 end
+
+# The two callbacks of the README, written as blocks. They use what a block can
+# use in a Ractor: a frozen constant, a local variable whose value cannot
+# change, a method of the class.
+class CallbackBlocksJob
+  include SolidJobs::Task
+
+  DELAY = 0
+  factor = 1
+
+  task_options max_failures: 1
+
+  retry_delay do |failure_count, error, envelope|
+    record("retry_delay", failure_count, error.message, envelope.fetch("id"))
+    DELAY * factor
+  end
+
+  after_final_failure do |envelope, error|
+    record("after_final_failure", envelope.fetch("failure_count"), error.message, envelope.fetch("id"))
+  end
+
+  def self.record(*call)
+    SolidJobs.config.redis_pool.call("RPUSH", "solid-jobs:callbacks", JSON.generate(call))
+  end
+
+  def execute_task
+    raise ArgumentError, "expected failure"
+  end
+end

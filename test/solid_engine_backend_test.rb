@@ -169,6 +169,70 @@ class SolidEngineBackendTest < Minitest::Test
     SolidJobs.reset!
   end
 
+  # Both callbacks are blocks, as in the README.
+  class BlockCallbacksJob
+    include SolidJobs::Task
+
+    retry_delay do |failure_count, error, envelope|
+      record("retry_delay", failure_count, error.message, envelope.fetch("id"))
+      0
+    end
+    after_final_failure do |envelope, error|
+      record("after_final_failure", error.message, envelope.fetch("id"))
+    end
+
+    def self.record(*call)
+      File.open(FileRecorder::PATH, "a") { |file| file.puts(call.join(" ")) }
+    end
+
+    def execute_task = raise("expected failure")
+  end
+
+  class RaisingDelayJob < BlockCallbacksJob
+    def self.retry_delay_callback(*) = raise(KeyError, "no delay for this error")
+  end
+
+  class NotANumberDelayJob < BlockCallbacksJob
+    def self.retry_delay_callback(*) = Float::NAN
+  end
+
+  # For example the time left until a limit of another service, which is over.
+  class PastDelayJob < BlockCallbacksJob
+    def self.retry_delay_callback(*) = -0.5
+  end
+
+  class RaisingFinalFailureJob < BlockCallbacksJob
+    def self.final_failure_callback(*) = raise(KeyError, "nobody to tell")
+  end
+
+  # Neither ends the worker, which is alone here: the last job has to run.
+  def test_the_callbacks_of_a_task_run_in_each_execution_mode_and_never_end_a_worker
+    conductor = nil
+    SolidJobs.testing!(:disable)
+    %i[thread ractor].each do |mode|
+      FileUtils.rm_f(FileRecorder::PATH)
+      config = routed_config(mode)
+      SolidJobs.use_config(config)
+      conductor = SolidJobs::Conductor.new(config: config).start
+      ids = [BlockCallbacksJob, RaisingDelayJob, NotANumberDelayJob, PastDelayJob, RaisingFinalFailureJob].to_h do |task|
+        [task, task.with_options(channel: "bulk", max_failures: 1).enqueue]
+      end
+      ids.each_value { |id| wait_for(id, :dead) }
+      wait_for(FileRecorder.enqueue("next"), :completed)
+      results = conductor.stop
+
+      id = ids.fetch(BlockCallbacksJob)
+      calls = File.readlines(FileRecorder::PATH, chomp: true).select { |line| line.include?(id) }
+      assert_equal "retry_delay 1 expected failure #{id}", calls.first, mode
+      assert_equal ["after_final_failure expected failure #{id}"], calls.grep(/after_final_failure/), mode
+      assert_equal [1, 10], %i[processed failed].map { |count| results.sum { |result| result[count] } }, mode
+    end
+  ensure
+    conductor&.stop if conductor&.running?
+    FileUtils.rm_f(FileRecorder::PATH)
+    SolidJobs.reset!
+  end
+
   class LastingRecorder
     include SolidJobs::Task
     task_options channel: "bulk", max_failures: 0

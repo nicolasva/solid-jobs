@@ -67,8 +67,8 @@ Known gaps, which older versions have as well, to be closed by later versions:
 
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
-- a `retry_delay` or final-failure callback that raises, or an error whose
-  `message` method raises, stops the Engine while its claim is kept (R02c);
+- an error whose `message` method raises stops the Engine while its claim is
+  kept (R02c);
 - a task that ends its server each time, for example because it takes all the
   memory, comes back without a limit.
 
@@ -463,5 +463,5 @@ Paused channels are excluded before claiming.
 Retries use capped exponential backoff with equal jitter. For failure `n`, the
 ceiling is `min(retry_base_delay * 2**(n - 1), retry_max_delay)` and the delay
 is distributed between half and all of that ceiling. Defaults are 15 seconds
-and one hour. A `retry_delay` callback that returns `NaN` or an infinite delay
-gets this delay too, and a warning is logged.
+and one hour. A `retry_delay` callback that raises, or returns `NaN` or an
+infinite delay, gets this delay too, and the reason is logged.

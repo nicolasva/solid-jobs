@@ -173,8 +173,14 @@ end
 ```
 
 `retry_delay` may return a delay in seconds, `:drop`, or `:archive`. Without an
-override, or if the delay is not finite, SolidJobs uses capped exponential
-backoff with equal jitter.
+override, or if it raises or returns a delay that is not finite, SolidJobs uses
+capped exponential backoff with equal jitter. If `after_final_failure` raises, the
+error is logged and the task is discarded as usual.
+
+Both blocks run in a Ractor, like the task itself. They can use their parameters,
+frozen constants and the methods of the class, but no local variable whose value can
+change: SolidJobs then logs a warning when it loads the class, and only the workers of
+SolidEngine with `execution_mode = :thread` use the block.
 
 ### Quarantined tasks
 

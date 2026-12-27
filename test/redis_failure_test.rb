@@ -74,6 +74,27 @@ class EndlessDelayJob < CountedFailingJob
   def self.retry_delay_callback(*) = Float::INFINITY
 end
 
+class RaisingDelayJob < CountedFailingJob
+  retry_delay { |_failure_count, _error, _envelope| raise KeyError, "no delay for this error" }
+end
+
+class RaisingFinalFailureJob < CountedFailingJob
+  after_final_failure { |_envelope, _error| raise KeyError, "nobody to tell" }
+end
+
+# Its callbacks last until they are interrupted.
+class SlowCallbackJob < CountedFailingJob
+  STARTED = "solid-jobs:callback-started"
+
+  retry_delay { |_failure_count, _error, _envelope| wait_in_callback }
+  after_final_failure { |_envelope, _error| wait_in_callback }
+
+  def self.wait_in_callback
+    SolidJobs.config.redis_pool.call("INCR", STARTED)
+    sleep 30
+  end
+end
+
 # J2, J3, J4 and J6 of docs/specs/solidredis-remediation/RETRY-SEMANTICS.md:
 # what a lost reply, an error reply of Redis or the end of the shutdown timeout
 # may do to an Engine and to its job. The Engine runs in a thread of the test,
@@ -256,6 +277,51 @@ class RedisFailureTest < Minitest::Test
     assert_equal({processed: 0, failed: 2}, stop_engine)
     assert_match(/NotANumberDelayJob returned the retry delay NaN/, @log.string)
     assert_match(/EndlessDelayJob returned the retry delay Infinity/, @log.string)
+  end
+
+  # --- R02c: a callback of the task that raises ------------------------------
+
+  def test_a_retry_delay_that_raises_falls_back_to_the_default_delay
+    id = publish("RaisingDelayJob", max_failures: 1)
+    start_engine
+    wait_until { settled? }
+
+    ((raw, score)) = @direct.call("ZRANGE", RETRIES, 0, -1, "WITHSCORES").each_slice(2).to_a
+    assert_equal id, JSON.parse(raw).fetch("id")
+    assert_in_delta Time.now.to_f + 11.25, Float(score), 5
+    assert_equal({processed: 0, failed: 1}, stop_engine)
+    assert_match(/retry_delay_callback of RaisingDelayJob failed for job #{id}: KeyError: no delay for this error/, @log.string)
+  end
+
+  def test_a_final_failure_that_raises_does_not_prevent_the_task_from_being_discarded
+    id = publish("RaisingFinalFailureJob")
+    start_engine
+    wait_until { settled? }
+
+    assert_equal [id], ids(@direct.call("ZRANGE", DISCARDED, 0, -1))
+    assert_equal({processed: 0, failed: 1}, stop_engine)
+    assert_equal 1, events("job.dead", id)
+    assert_match(/final_failure_callback of RaisingFinalFailureJob failed for job #{id}: KeyError: nobody to tell/, @log.string)
+  end
+
+  # What stops an Engine is an error too. It is not one of the callback.
+  def test_an_interruption_during_a_callback_gives_the_job_back
+    [1, 0].each do |max_failures|
+      id = publish("SlowCallbackJob", max_failures: max_failures)
+      @direct.call("DEL", SlowCallbackJob::STARTED)
+      start_engine
+      wait_until { @direct.call("GET", SlowCallbackJob::STARTED) == "1" }
+      interrupt
+
+      assert_equal({processed: 0, failed: 0}, finish_engine)
+      assert_equal [id], ready
+      assert_empty claimed
+      assert_equal [0, 0], [RETRIES, DISCARDED].map { |set| @direct.call("ZCARD", set) }
+      refute_match(/SlowCallbackJob failed/, @log.string)
+      @direct.call("DEL", CHANNEL)
+      configure(reconnect_attempts: 0)
+      @control = Queue.new
+    end
   end
 
   # --- J3: a shutdown timeout interrupts the application, not Redis ---------

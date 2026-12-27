@@ -131,7 +131,7 @@ module SolidJobs
       # Retries the job; delay: nil applies the engine's backoff policy.
       def nack(lease, delay: nil, fail: false)
         flags = fail ? 1 : 0
-        delay_ms = if fail then 0 elsif delay.nil? then DELAY_FROM_POLICY else (delay * 1000).ceil end
+        delay_ms = if fail then 0 elsif delay.nil? then DELAY_FROM_POLICY else [(delay * 1000).ceil, 0].max end
         call(NACK_JOB, reservation(lease) + [flags, delay_ms].pack("CQ<"))
         true
       end

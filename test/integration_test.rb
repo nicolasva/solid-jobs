@@ -165,6 +165,27 @@ class IntegrationTest < Minitest::Test
     server&.stop if server&.running?
   end
 
+  # Each Engine runs in its own Ractor, where Ruby refuses to call a method that
+  # was defined with an ordinary block. The first failure ended the Engine.
+  def test_the_callbacks_of_a_task_run_in_a_server_when_they_are_blocks
+    @config.concurrency = 1
+    server = SolidJobs::Conductor.new(config: @config).start
+    task_id = CallbackBlocksJob.enqueue
+    wait_until(8) { SolidJobs::DiscardedTasks.new(config: @config).to_a.any? { |task| task.id == task_id } }
+    RedisResultJob.enqueue("after the callbacks")
+    wait_until(5) { @config.redis_pool.call("GET", "solid-jobs:test-result") == "after the callbacks" }
+    results = server.stop
+
+    calls = @config.redis_pool.call("LRANGE", "solid-jobs:callbacks", 0, -1).map { |call| JSON.parse(call) }
+    assert_equal(
+      [["retry_delay", 1, "expected failure", task_id], ["after_final_failure", 2, "expected failure", task_id]], calls,
+    )
+    assert_equal 1, results.sum { |result| result.fetch(:processed) }
+    assert_equal 2, results.sum { |result| result.fetch(:failed) }
+  ensure
+    server&.stop if server&.running?
+  end
+
   def test_recovery_emits_only_after_the_job_is_restored
     @config.instrumenter = RedisTelemetryInstrumenter
     identity = "#{Socket.gethostname}:999999:dead"

@@ -2,6 +2,31 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.1] - 2026-12-28
+
+Upgrade if one of your tasks has a `retry_delay` or an `after_final_failure`.
+
+### Fixed
+
+- **A `retry_delay` or an `after_final_failure` that is written as a block, like in the
+  README, no longer ends the Engine that calls it.** Ruby refuses such a block in a Ractor.
+  The first failure of the task ended its Engine, or its worker with SolidEngine. The server
+  went on without it, and once it had none left, it ran nothing more and still said that it
+  was running. After its restart, the task came back and did the same again. Only the workers
+  of SolidEngine with `execution_mode = :thread` could use the blocks.
+- A `retry_delay` or an `after_final_failure` that raises no longer ends the Engine or the
+  worker either. The error is logged; the task gets the default delay, or is discarded as
+  usual.
+- With SolidEngine, a `retry_delay` that is not finite ended the worker, and with a negative
+  one the task never came back. They now give the default delay and an immediate retry, as
+  with Redis.
+
+### Added
+
+- SolidJobs logs a warning when it loads a class with such a block that cannot run in a
+  Ractor, because it uses a local variable whose value can change. The server then does
+  without the block. See "Failure handling" in the README.
+
 ## [0.10.0] - 2026-12-27
 
 If you start servers with `--environment`, read the first point before you upgrade.

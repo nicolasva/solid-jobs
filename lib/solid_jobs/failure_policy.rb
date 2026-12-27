@@ -81,10 +81,7 @@ module SolidJobs
     end
 
     def retry_decision(payload, failure_count)
-      task = resolve_task(payload)
-      return unless task.respond_to?(:retry_delay_callback)
-
-      value = task.retry_delay_callback(failure_count, @error, payload)
+      value = call_task(payload, :retry_delay_callback, failure_count, @error, payload)
       return value if %i[drop archive].include?(value)
       return unless value.is_a?(Numeric)
       return value if value.real? && value.finite?
@@ -95,10 +92,22 @@ module SolidJobs
     end
 
     def invoke_final_failure(payload)
-      task = resolve_task(payload)
-      return unless task.respond_to?(:final_failure_callback)
+      call_task(payload, :final_failure_callback, payload, @error)
+    end
 
-      task.final_failure_callback(payload, @error)
+    # An error of a callback neither ends the Engine nor keeps the job from being
+    # retried or discarded.
+    def call_task(payload, name, *arguments)
+      task = resolve_task(payload)
+      task.public_send(name, *arguments) if task.respond_to?(name)
+    rescue ExecutionHalt
+      raise
+    rescue StandardError => error
+      @config.logger.error(
+        "SolidJobs: #{name} of #{payload["task"]} failed for job #{payload["id"]}: " \
+        "#{error.class}: #{Utilities.readable_text(error.message)}",
+      )
+      nil
     end
 
     def resolve_task(payload)

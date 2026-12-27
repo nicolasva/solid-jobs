@@ -92,18 +92,39 @@ module SolidJobs
       def handle_failure(claim, envelope, error, attributes)
         failure_count = claim.attempt
         task = resolve_task(envelope)
-        decision = task.respond_to?(:retry_delay_callback) ? task.retry_delay_callback(failure_count, error, envelope) : nil
+        decision = call_task(envelope, task, :retry_delay_callback, failure_count, error, envelope)
         if retry_allowed?(envelope, claim.attempt) && !%i[drop archive].include?(decision)
-          delay = decision.is_a?(Numeric) ? decision : backoff(failure_count)
+          delay = usable_delay(envelope, decision) || backoff(failure_count)
           settle(claim) { @backend.retry_job(claim, delay: delay) }
           Instrumentation.emit(@config, :retry_scheduled, envelope, **attributes,
                                error_class: error.class.name, error_message: error.message.to_s)
         else
-          task.final_failure_callback(envelope, error) if decision != :drop && task.respond_to?(:final_failure_callback)
+          call_task(envelope, task, :final_failure_callback, envelope, error) if decision != :drop
           settle(claim) { @backend.fail_job(claim) }
           Instrumentation.emit(@config, :dead, envelope, **attributes,
                                error_class: error.class.name, error_message: error.message.to_s)
         end
+      end
+
+      # An error of a callback neither ends the worker nor keeps the job from being
+      # retried or discarded.
+      def call_task(envelope, task, name, *arguments)
+        task.public_send(name, *arguments) if task.respond_to?(name)
+      rescue StandardError => error
+        @config.logger.error(
+          "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \
+          "#{error.class}: #{Utilities.readable_text(error.message)}",
+        )
+        nil
+      end
+
+      # The engine has no number for NaN or for an endless delay.
+      def usable_delay(envelope, value)
+        return unless value.is_a?(Numeric)
+        return value if value.real? && value.finite?
+
+        @config.logger.warn("SolidJobs: #{envelope["task"]} returned the retry delay #{value}; the default delay is used")
+        nil
       end
 
       def retry_allowed?(envelope, attempt)

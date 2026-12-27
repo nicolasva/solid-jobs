@@ -36,6 +36,37 @@ module SolidJobs
       end
     end
 
+    # Defines the methods that a server calls when a task has failed.
+    module Callbacks
+      class << self
+        # A server calls them in the Ractor that has run the task. Ruby refuses
+        # there a method that was defined with a block, unless the block is
+        # shareable. One that cannot be is kept as it is, for the workers of
+        # SolidEngine that are threads.
+        def define(task, name, block, option:, otherwise:)
+          task.define_singleton_method(name, &shareable(block))
+        rescue Ractor::IsolationError, ArgumentError, RuntimeError
+          task.define_singleton_method(name, &block)
+          # Ruby's own message can show what the variables of the block hold.
+          SolidJobs.config.logger.warn(
+            "SolidJobs: the #{option} block of #{task} (#{block.source_location&.join(":")}) cannot run in a Ractor: " \
+            "#{otherwise}, except on SolidEngine with execution_mode = :thread. Such a block can use its parameters, " \
+            "frozen constants and the methods of the class, but no local variable whose value can change",
+          )
+        end
+
+        private
+
+        def shareable(block)
+          return block if Ractor.shareable?(block)
+          # Ruby 3 does not check the object of a method that is used as a block.
+          raise ArgumentError, "the object is not shareable" unless Ractor.shareable?(block.binding.receiver)
+
+          Ractor.make_shareable(block.dup)
+        end
+      end
+    end
+
     def self.included(base)
       base.extend(TaskMethods)
       base.singleton_class.prepend(WarmPoolRouting)
@@ -75,12 +106,20 @@ module SolidJobs
       end
 
       def retry_delay(&block)
-        define_singleton_method(:retry_delay_callback, &block) if block
+        if block
+          Callbacks.define(
+            self, :retry_delay_callback, block, option: "retry_delay", otherwise: "the default delay is used instead",
+          )
+        end
         method(:retry_delay_callback) if respond_to?(:retry_delay_callback)
       end
 
       def after_final_failure(&block)
-        define_singleton_method(:final_failure_callback, &block) if block
+        if block
+          Callbacks.define(
+            self, :final_failure_callback, block, option: "after_final_failure", otherwise: "it is not called",
+          )
+        end
         method(:final_failure_callback) if respond_to?(:final_failure_callback)
       end
 
