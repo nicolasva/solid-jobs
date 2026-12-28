@@ -32,6 +32,50 @@ class LifecycleJob
   end
 end
 
+# Waits for another Ractor in one of these ways. To load a library is one since Ruby 3.4:
+# before, a Ractor loads it itself, or is refused.
+module Waiting
+  autoload :LateLibrary, File.join(__dir__, "late_library.rb")
+
+  def self.for(what)
+    case what
+    when "a Ractor" then SolidJobs::RactorSupport.value(Ractor.new { sleep 0.1; 42 })
+    when "a library" then require(File.join(__dir__, "late_library.rb")) && 42
+    when "a constant" then Waiting::LateLibrary::ANSWER
+    when "the end of time" then SolidJobs::RactorSupport.value(Ractor.new { sleep })
+    end
+  end
+end
+
+class WaitingJob
+  include SolidJobs::Task
+
+  def execute_task(what)
+    SolidJobs.config.redis_pool.call("INCR", "solid-jobs:waiting")
+    Waiting.for(what)
+  end
+end
+
+# Needs a library at its end.
+class LateJob < WaitingJob
+  def execute_task(duration)
+    SolidJobs.config.redis_pool.call("INCR", "solid-jobs:lifecycle")
+    sleep duration
+    Waiting.for("a library")
+  end
+end
+
+# The scheduler emits this event when it gives a planned job to its channel.
+module WaitingInstrumenter
+  def self.instrument(name, _payload = nil)
+    return unless name == "job.enqueued"
+
+    Waiting.for("a Ractor")
+    SolidJobs.config.redis_pool.call("INCR", "solid-jobs:waiting")
+  end
+end
+SolidJobs.config.instrumenter = WaitingInstrumenter if ENV["WAITING_INSTRUMENTER"]
+
 # Nothing ends this job, not even the end of the process: its Ractor behaves
 # like one that Ruby has frozen.
 class EndlessJob

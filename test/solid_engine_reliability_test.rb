@@ -82,7 +82,7 @@ class SolidEngineReliabilityTest < Minitest::Test
   end
 
   def reap(pid)
-    Timeout.timeout(10) { Process.wait(pid) }
+    Timeout.timeout(10) { Process.wait2(pid) }
   rescue Errno::ECHILD, Timeout::Error
     nil
   end
@@ -216,9 +216,8 @@ class SolidEngineReliabilityTest < Minitest::Test
     assert_equal ids.size, states(ids).count(:missing), "memory durability must not claim persistence"
   end
 
-  # The next job still runs, although there is a single worker. A process of its own
-  # for each mode: on Ruby 3.4, a worker that has called `require` no longer hears
-  # the stop, see docs/reliability.md.
+  # The next job still runs, although there is a single worker, and the worker still
+  # hears the stop: on Ruby 3.4, `require` made the Ractor deaf, see SolidJobs::Orders.
   def test_a_file_that_cannot_be_loaded_does_not_end_the_worker
     start_server
     %w[ractor thread].each.with_index(1) do |mode, round|
@@ -228,8 +227,10 @@ class SolidEngineReliabilityTest < Minitest::Test
       last = enqueue(1).first
       wait_for(message: "the next job to complete, #{mode}") { state(last) == :completed }
       assert_equal round, done(0), mode
-      kill(@pids.last, "KILL")
-      reap(@pids.pop)
+      kill(@pids.last, "TERM")
+      status = reap(@pids.last)&.last
+      assert status&.success?, "#{mode}: #{status || "it does not stop"}"
+      @pids.pop
     end
   end
 
@@ -249,6 +250,26 @@ class SolidEngineReliabilityTest < Minitest::Test
     assert_equal ["#{worker} done 0"], log_lines.grep(/done/)
   ensure
     log_lines.filter_map { |line| line[/ child (\d+)$/, 1] }.each { |pid| kill(Integer(pid), "KILL") } if @log
+  end
+
+  # Workers in Ractors get this order through a pipe, see SolidJobs::Orders.
+  def test_a_quiet_worker_takes_no_more_jobs
+    start_server
+    %w[ractor thread].each do |mode|
+      worker = start_worker("RELIABILITY_MODE" => mode)
+      first = enqueue(1).first
+      wait_for(message: "the first job to complete, #{mode}") { state(first) == :completed }
+      kill(worker, "TSTP")
+      sleep 0.5
+      before = started(0)
+      enqueue(1)
+      sleep 1
+
+      assert_equal before, started(0), mode
+      kill(worker, "TERM")
+      status = reap(@pids.pop)&.last
+      assert status&.success?, "#{mode}: #{status || "it does not stop"}"
+    end
   end
 
   # P1: TERM = quiet + stop; the active job finishes and is ACKed, nothing new is claimed.

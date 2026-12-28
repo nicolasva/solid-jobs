@@ -21,6 +21,13 @@ class LastingJob
   end
 end
 
+# Ends its Engine, see "Failure boundaries" in docs/reliability.md.
+class InterruptingJob
+  include SolidJobs::Task
+
+  def execute_task = raise(Interrupt, "from the job")
+end
+
 # An instrumenter that needs more time for an event of the heartbeat than an
 # Engine needs for a job.
 class SlowObserver
@@ -126,6 +133,7 @@ class ConductorLifecycleTest < Minitest::Test
   def test_a_server_that_works_can_be_stopped_again_and_again
     @config.shutdown_timeout = 4
     100.times { publish("LastingJob", 0.005) }
+    descriptors = []
     8.times do |cycle|
       started = count(LastingJob::STARTED)
       50.times { publish("LastingJob", 0.005) }
@@ -137,7 +145,22 @@ class ConductorLifecycleTest < Minitest::Test
       assert_operator elapsed, :<, 4, "stop #{cycle}: #{@log.string.lines.last}"
       assert_equal [], server.abandoned
       assert_equal 2, results.compact.size
+      GC.start
+      descriptors << Dir.children("/dev/fd").size
     end
+    assert_operator descriptors.last, :<=, descriptors.first, "a stop leaves something open: #{descriptors}"
+  end
+
+  def test_a_server_that_was_stopped_can_start_again
+    @server = SolidJobs::Conductor.new(config: @config)
+    processed = Array.new(2) do |round|
+      @server.start
+      publish("LastingJob", 0)
+      wait_until(5) { count(LastingJob::ENDED) == round + 1 }
+      @server.stop.sum { |result| result.fetch(:processed) }
+    end
+
+    assert_equal [1, 1], processed
   end
 
   def test_a_second_start_is_refused_and_the_server_works_on
@@ -147,6 +170,139 @@ class ConductorLifecycleTest < Minitest::Test
     wait_until(5) { count(LastingJob::STARTED) == 1 }
 
     assert_equal 1, @server.stop.sum { |result| result.fetch(:processed) }
+  end
+
+  # Before Ruby 4.0, a Ractor only has room for one waiting thread. The one that waited
+  # for the orders of the server was lost once a job had waited for another Ractor: the
+  # server gave this Engine up, and cut its job.
+  def test_an_engine_stops_at_once_after_a_job_has_waited_for_another_ractor
+    ["a Ractor", "a library", "a constant"].each do |what|
+      redis("FLUSHDB")
+      3.times { publish("LifecycleJob", 0.1) }
+      publish("WaitingJob", what)
+      80.times { publish("LifecycleJob", 0.1) }
+      start_command("--concurrency", "1", "--timeout", "5", env: {"STOP_GRACE" => "0.3"})
+      wait_until(20) { count("solid-jobs:lifecycle") >= 6 }
+      taken = count("solid-jobs:lifecycle")
+      result = stop_command
+
+      assert_equal 0, result.exitstatus, "#{what}: #{result.stdout}"
+      assert_operator count("solid-jobs:lifecycle") - taken, :<, 20, "it goes on with the next jobs, #{what}"
+    end
+  end
+
+  def test_an_engine_is_quiet_after_a_job_has_waited_for_another_ractor
+    publish("LifecycleJob", 0.3)
+    publish("WaitingJob", "a Ractor")
+    publish("LifecycleJob", 0)
+    start_command("--concurrency", "1")
+    wait_until(20) { count("solid-jobs:lifecycle") == 2 }
+    @command.signal("TSTP")
+    node = SolidJobs::Keyspace.node(@command.node_identity(@config.redis_pool))
+    wait_until(20) { redis("HGET", node, "quiet") == "true" }
+    publish("LifecycleJob", 0)
+    sleep 1
+
+    assert_equal 2, count("solid-jobs:lifecycle")
+    assert_equal 0, stop_command.exitstatus
+  end
+
+  # Only those that take jobs obey this order.
+  def test_the_scheduler_of_a_quiet_server_still_gives_planned_jobs_to_their_channel
+    @server = SolidJobs::Conductor.new(config: @config).start
+    @server.quiet
+    sleep 0.3
+    publish("LastingJob", 0, run_at: Time.now.to_f + 0.2)
+    wait_until(10) { redis("LLEN", channel) == 1 }
+    sleep 0.3
+
+    assert_equal 0, count(LastingJob::STARTED)
+  end
+
+  # Each Engine got the order as a message. One that had ended refused it, and this error
+  # stopped the server.
+  def test_a_server_can_be_quiet_although_an_engine_has_ended
+    publish("InterruptingJob")
+    capture_subprocess_io do # Ruby shows what has ended the Engine
+      @server = SolidJobs::Conductor.new(config: @config).start
+      wait_until(5) { @server.ractors.any? { |ractor| !accepts_messages?(ractor) } }
+    end
+    @server.quiet
+    sleep 0.5
+    publish("LastingJob", 0)
+    sleep 0.5
+
+    assert_equal 0, count(LastingJob::STARTED)
+  end
+
+  def test_a_job_that_waits_for_another_ractor_for_ever_goes_back_to_its_channel
+    publish("WaitingJob", "the end of time")
+    start_command("--concurrency", "1", "--timeout", "0.5")
+    wait_until(20) { count("solid-jobs:waiting") == 1 }
+    result = stop_command
+
+    assert_equal 0, result.exitstatus, result.stdout
+    assert_equal 1, redis("LLEN", channel)
+  end
+
+  def test_the_scheduler_stops_after_an_instrumenter_has_waited_for_another_ractor
+    publish("LifecycleJob", 0)
+    start_command(
+      "--concurrency", "1", "--timeout", "5", env: {"WAITING_INSTRUMENTER" => "true", "STOP_GRACE" => "0.3"},
+    )
+    wait_until(20) { count("solid-jobs:lifecycle") == 1 }
+    publish("LifecycleJob", 0, run_at: Time.now.to_f + 0.5)
+    wait_until(20) { count("solid-jobs:lifecycle") == 2 && count("solid-jobs:waiting") == 1 }
+    result = stop_command
+
+    assert_equal 0, result.exitstatus, result.stdout
+  end
+
+  # With execution_mode = :thread, the jobs of SolidEngine run in the Ractor that waits
+  # for the end of the Engines: only one of the two waits ended, or none.
+  def test_a_server_stops_although_a_job_in_a_thread_waits_for_another_ractor
+    orders = SolidJobs::Orders.new
+    server = SolidJobs::Conductor.new(config: @config)
+    job = Thread.new { sleep 0.3; SolidJobs::RactorSupport.value(Ractor.new { sleep 0.3 }) }
+    assume_started(
+      server, ractors: [listener(orders, lasts: 1)], heartbeat: Ractor.new { Ractor.receive }, orders: orders,
+    )
+    server.instance_variable_set(:@backend_threads, [job])
+    stop = Thread.new { server.stop }
+
+    assert stop.join(10), "the stop never ends"
+    assert_equal [{processed: 1, failed: 0}], stop.value
+    assert_empty server.abandoned
+  end
+
+  # A thread that was cut in such a wait spoiled the next wait of the server.
+  def test_a_server_stops_although_a_job_in_a_thread_waits_for_another_ractor_for_ever
+    server = SolidJobs::Conductor.new(config: @config, stop_grace: 0.5)
+    @config.shutdown_timeout = 0.1
+    ever = Ractor.new { Ractor.receive }
+    job = Thread.new { SolidJobs::RactorSupport.value(ever) }
+    assume_started(server, ractors: [], heartbeat: Ractor.new { Ractor.receive.tap { sleep 0.3 } })
+    server.instance_variable_set(:@backend_threads, [job])
+    stop = Thread.new { server.stop }
+
+    assert stop.join(10), "the stop never ends"
+    assert_equal ["backend worker 0"], server.abandoned
+    refute job.alive?, "the job goes on"
+  ensure
+    ever&.send(:end)
+  end
+
+  # The main Ractor loads the library, although it waits for the end of the Engine.
+  def test_a_job_can_still_load_a_library_during_the_stop
+    publish("LateJob", 1)
+    start_command("--concurrency", "1", "--timeout", "5")
+    wait_until(20) { count("solid-jobs:lifecycle") == 1 }
+    result = stop_command
+
+    assert_equal 0, result.exitstatus, result.stdout
+    assert_equal 0, redis("LLEN", channel)
+    # An older Ruby can refuse to load a library in a Ractor.
+    assert_equal 0, redis("ZCARD", SolidJobs::Keyspace::DISCARDED) if RUBY_VERSION >= "3.4"
   end
 
   # The Engines work before the last steps of a start.
@@ -221,16 +377,32 @@ class ConductorLifecycleTest < Minitest::Test
       Thread.current.report_on_exception = false
       raise ArgumentError, "broken Engine"
     end
-    sound = Ractor.new { {processed: 1, failed: 0} if Ractor.receive == :stop }
+    orders = SolidJobs::Orders.new
+    sound = listener(orders)
     heartbeat = Ractor.new { Ractor.receive }
     server = SolidJobs::Conductor.new(config: @config)
     wait_until(5) { !accepts_messages?(failed) }
-    assume_started(server, ractors: [failed, sound], heartbeat: heartbeat)
+    assume_started(server, ractors: [failed, sound], heartbeat: heartbeat, orders: orders)
 
     assert_equal [nil, {processed: 1, failed: 0}], server.stop
     assert_equal ["processor 0"], server.abandoned
     assert_match(/processor 0 had failed: .*broken Engine/, @log.string)
     refute accepts_messages?(heartbeat), "the heartbeat goes on"
+  end
+
+  # Its Ractor was busy until then, for example in a library that lets no thread run.
+  def test_an_abandoned_component_still_hears_the_stop
+    server = SolidJobs::Conductor.new(config: @config, stop_grace: 1)
+    @config.shutdown_timeout = 0.1
+    orders = SolidJobs::Orders.new
+    late = listener(orders, busy: true)
+    assume_started(server, ractors: [late], heartbeat: Ractor.new { Ractor.receive }, orders: orders)
+
+    assert_equal [nil], server.stop
+    assert_equal ["processor 0"], server.abandoned
+    GC.start
+    late.send(:go_on)
+    assert_equal({processed: 1, failed: 0}, SolidJobs::RactorSupport.value(late))
   end
 
   # Ruby waits for every Ractor before the process ends.
@@ -293,8 +465,27 @@ class ConductorLifecycleTest < Minitest::Test
     ).start
   end
 
-  def assume_started(server, ractors:, heartbeat:, scheduler: nil)
-    {started: true, ractors: ractors, scheduler: scheduler, heartbeat: heartbeat}.each do |name, value|
+  def stop_command
+    @command.signal("TERM")
+    @command.wait(timeout: 15).tap { @command.cleanup }
+  end
+
+  # Hears the stop, goes on for a while (+lasts+), then ends with this result. A busy one
+  # first waits for a message.
+  def listener(orders, busy: false, lasts: 0)
+    Ractor.new(orders.to_ractor, busy, lasts) do |pipes, wait, rest|
+      Ractor.receive if wait
+      heard = Queue.new
+      thread = SolidJobs::Orders.listen(pipes) { |order| heard << order }
+      order = heard.pop
+      sleep rest
+      SolidJobs::RactorSupport.end_thread(thread)
+      {processed: 1, failed: 0} if order == :stop
+    end
+  end
+
+  def assume_started(server, ractors:, heartbeat:, scheduler: nil, orders: SolidJobs::Orders.new)
+    {started: true, ractors: ractors, scheduler: scheduler, heartbeat: heartbeat, orders: orders}.each do |name, value|
       server.instance_variable_set(:"@#{name}", value)
     end
   end
@@ -320,11 +511,13 @@ class ConductorLifecycleTest < Minitest::Test
     SolidJobs::Heartbeat.const_set(:INTERVAL, seconds)
   end
 
-  def publish(task, *arguments)
-    SolidJobs::Publisher.new(config: @config).publish(
-      "task" => task, "arguments" => arguments, "channel" => "default", "max_failures" => 0,
-    )
+  def publish(task, *arguments, run_at: nil)
+    SolidJobs::Publisher.new(config: @config).publish({
+      "task" => task, "arguments" => arguments, "channel" => "default", "max_failures" => 0, "run_at" => run_at,
+    }.compact)
   end
+
+  def channel = SolidJobs::Keyspace.channel("default")
 
   def beat(identity)
     Float(redis("HGET", SolidJobs::Keyspace.node(identity), "beat") || 0)

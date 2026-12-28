@@ -37,6 +37,7 @@ module SolidJobs
       raise Error, "Conductor is already running" if @started
       raise Error, "Conductor cannot start again: its last stop did not end #{abandoned.join(", ")}" if abandoned.any?
 
+      @orders = Orders.new
       begin
         start_redis_components unless config.redis_channel_entries.empty?
         start_backend_workers
@@ -53,8 +54,7 @@ module SolidJobs
       return self unless @started
 
       @backend_paused = true
-      @backend_ractors.each { |ractor| ractor.send(:quiet) }
-      @ractors.each { |ractor| ractor.send(:quiet) }
+      @orders.give(:quiet)
       @heartbeat&.send(:quiet)
       config.fire(:quiet, self)
       self
@@ -140,8 +140,8 @@ module SolidJobs
       @ractors = Array.new(config.concurrency) do |processor_id|
         ready = barrier.channel
         ractor = Ractor.new(
-          snapshot, processor_id, @heartbeat, ready,
-        ) do |settings, id, heartbeat_port, ready_port|
+          snapshot, processor_id, @heartbeat, ready, @orders.to_ractor,
+        ) do |settings, id, heartbeat_port, ready_port, orders|
           local_config = processor = nil
           begin
             started = SolidJobs::StartupBarrier.boot(ready_port) do
@@ -157,15 +157,12 @@ module SolidJobs
             end
             next :aborted unless started
             control = ::Queue.new
-            listener = Thread.new do
-              loop do
-                command = Ractor.receive
-                control << command
-                next unless command == :stop
+            listener = SolidJobs::Orders.listen(orders) do |order|
+              control << order
+              next unless order == :stop
 
-                sleep settings.fetch(:shutdown_timeout)
-                processor.interrupt_current
-              end
+              sleep settings.fetch(:shutdown_timeout)
+              processor.interrupt_current
             end
             result = processor.run(control: control)
             SolidJobs::RactorSupport.end_thread(listener)
@@ -179,8 +176,8 @@ module SolidJobs
       end
       scheduler_ready = barrier.channel
       @scheduler = Ractor.new(
-        snapshot, scheduler_ready,
-      ) do |settings, ready|
+        snapshot, scheduler_ready, @orders.to_ractor,
+      ) do |settings, ready, orders|
         local_config = scheduler = nil
         begin
           started = SolidJobs::StartupBarrier.boot(ready) do
@@ -191,7 +188,7 @@ module SolidJobs
           end
           next :aborted unless started
           control = ::Queue.new
-          listener = Thread.new { loop { control << Ractor.receive } }
+          listener = SolidJobs::Orders.listen(orders) { |order| control << order if order == :stop }
           scheduler.run(stop: -> { !control.empty? })
           SolidJobs::RactorSupport.end_thread(listener)
           :stopped
@@ -238,14 +235,18 @@ module SolidJobs
 
     def stop_components
       @backend_stop = true
-      [*@ractors, @scheduler, *@backend_ractors].compact.each { |ractor| tell_to_stop(ractor) }
+      @orders.give(:stop)
       deadline = monotonic_time + config.shutdown_timeout + @stop_grace
+      # First those that can be threads of this Ractor. Before Ruby 4.0, a job in one of
+      # them must not wait for a Ractor while this thread does, see Orders.
+      backend_results = stop_backend_workers(deadline)
       results = @ractors.each_with_index.map do |ractor, index|
         await("processor #{index}", deadline) { RactorSupport.value(ractor) }
       end
       await("scheduler", deadline) { RactorSupport.value(@scheduler) } if @scheduler
-      results.concat(stop_backend_workers(deadline))
+      results.concat(backend_results)
       stop_heartbeat(deadline) if @heartbeat
+      @orders.close if abandoned.empty?
       @ractors = []
       @scheduler = nil
       @heartbeat = nil
@@ -299,7 +300,9 @@ module SolidJobs
         shared_channels = Utilities.shareable_copy(scoped)
         config.concurrency.times do |index|
           ready = barrier.channel
-          ractor = Ractor.new(snapshot, name, shared_channels, index, ready) do |settings, backend, entries, id, ready_port|
+          ractor = Ractor.new(
+            snapshot, name, shared_channels, index, ready, @orders.to_ractor,
+          ) do |settings, backend, entries, id, ready_port, orders|
             local_config = worker = nil
             begin
               started = SolidJobs::StartupBarrier.boot(ready_port) do
@@ -312,7 +315,7 @@ module SolidJobs
               next :aborted unless started
 
               control = ::Queue.new
-              listener = Thread.new { loop { control << Ractor.receive } }
+              listener = SolidJobs::Orders.listen(orders) { |order| control << order }
               state = {stop: false, paused: false}
               drain = lambda do
                 until control.empty?
@@ -346,12 +349,21 @@ module SolidJobs
       end
       @backend_ractors = []
       @backend_threads.each_with_index do |thread, index|
-        await("backend worker #{index}", deadline) { thread.join } || thread.kill
+        await("backend worker #{index}", deadline) { thread.join }
       end
+      cut(@backend_threads)
       results = @backend_workers.map { |worker| {processed: worker.processed, failed: worker.failed} }
       @backend_threads = []
       @backend_workers = []
       ractor_results.compact + results
+    end
+
+    # Ends those that are left. They have to be gone before this thread waits for a Ractor
+    # again, see Orders. One that refuses to end is left behind.
+    def cut(threads)
+      threads.each(&:kill)
+      limit = monotonic_time + 1
+      sleep 0.01 while threads.any?(&:alive?) && monotonic_time < limit
     end
 
     RUBY34_MULTI_RACTOR_WARNING =

@@ -382,13 +382,16 @@ on 3.3 and 3.4: a job or an instrumenter that starts threads (`Thread.new`,
 only runs again once the server is gone. `Conductor#start` warns when several
 Engines run on such a Ruby.
 
-**Before Ruby 4.0, an Engine no longer hears the stop once a job has waited for
-another Ractor.** On 3.4, this is also what `require` does, and a constant that Ruby
-only loads when it is used (`autoload`). Such a Ruby only knows one waiting thread in
-each Ractor, and never wakes up the one that waited for the stop. The Engine goes on
-with the next jobs. At the end, the server abandons it after the time given in "Bounded
-shutdown": the job in progress is cut, and runs again later. On 3.2, it is sometimes the
-job that is never woken up again. Load the libraries when the application starts.
+**Before Ruby 4.0, a Ractor only has room for one waiting thread.** When two threads of
+the same Ractor wait for other Ractors, one of them never wakes up again. On 3.4, `require`
+waits for the main Ractor in this way, and so does a constant that is only loaded when it
+is used (`autoload`). Up to 0.10.2, the stop was a message that a second thread of each
+Engine waited for. Once a job had waited for another Ractor, the Engine no longer heard
+it, and went on with the next jobs until the server gave it up, which cut the last one.
+On 3.2, it was sometimes the job that never woke up again. Since 0.10.3, the orders of
+the server come through a pipe. Two threads of the same job can still disturb each other
+in this way. With `execution_mode = :thread`, two jobs of SolidEngine can too, because
+they share the main Ractor.
 
 **A job should not use `fork`.** Ruby 4.0 refuses it in a Ractor. Ruby 3 allows it, but in
 a process with several Ractors, the new process can stay inside `fork` for ever, with or

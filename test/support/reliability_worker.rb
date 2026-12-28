@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Worker subprocess for the reliability tests: serves channel "rel" from
-# SolidEngine until it receives TERM (clean stop) or is killed (crash).
+# SolidEngine until it receives TERM (clean stop) or is killed (crash). After TSTP,
+# it takes no more jobs.
 require "solid_jobs"
 require_relative "reliability_task"
 
@@ -16,11 +17,15 @@ config.concurrency = Integer(ENV.fetch("RELIABILITY_CONCURRENCY", "1"))
 SolidJobs.use_config(config)
 
 conductor = SolidJobs::Conductor.new(config: config).start
-stopping = Queue.new
-Signal.trap("TERM") { stopping << true }
+orders = Queue.new
+{"TSTP" => :quiet, "TERM" => :stop}.each { |signal, order| Signal.trap(signal) { orders << order } }
 puts "READY"
 $stdout.flush
-# Not `stopping.pop`: with Ractors alone, Ruby sees every thread of the main Ractor
-# asleep and ends the process ("No live threads left. Deadlock?").
-sleep 0.05 while stopping.empty?
-conductor.stop
+# Not `orders.pop` at once: with Ractors alone, Ruby sees every thread of the main
+# Ractor asleep and ends the process ("No live threads left. Deadlock?").
+loop do
+  sleep 0.05 while orders.empty?
+  break conductor.stop if orders.pop == :stop
+
+  conductor.quiet
+end

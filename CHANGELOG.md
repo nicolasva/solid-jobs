@@ -2,6 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.3] - 2026-12-28
+
+Upgrade if your servers run on Ruby 3 and your jobs load libraries or use Ractors.
+
+### Fixed
+
+- **On Ruby 3, an Engine hears the stop again after a job has waited for another Ractor.** On
+  3.4, `require` in a job does that too, and so does a constant that is only loaded when it is
+  used. Such an Engine went on with the next jobs, although the server had to stop. The server
+  gave it up after `shutdown_timeout` and five seconds more, and ended with status 1. The job in
+  progress was cut, and ran again later. The same goes for the workers of SolidEngine in
+  Ractors, for the order to take no more jobs (`TSTP`), and for the scheduler when an
+  instrumenter waits for a Ractor.
+- On Ruby 3.2, a job that waits for another Ractor no longer stands still for ever.
+- On Ruby 3, a server with an Engine for Redis and `execution_mode = :thread` for SolidEngine
+  never ended when a job of SolidEngine waited for a Ractor during the stop.
+- The order to take no more jobs (`TSTP`) stopped the whole server when one of its Engines had
+  already ended.
+
 ## [0.10.2] - 2026-12-28
 
 Upgrade if a task of yours can raise something else than a `StandardError`, such as

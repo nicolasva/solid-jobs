@@ -16,6 +16,7 @@ class ServerStopTest < Minitest::Test
       loop { break if Ractor.receive == :never }
     end
     server.instance_variable_set(:@started, true)
+    server.instance_variable_set(:@orders, SolidJobs::Orders.new)
     server.instance_variable_set(:@heartbeat, stuck)
 
     started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
@@ -37,8 +38,14 @@ class ServerStopTest < Minitest::Test
     config = SolidJobs::Blueprint.new(concurrency: 0)
     config.shutdown_timeout = 0.05
     server = SolidJobs::Conductor.new(config: config)
-    processor = Ractor.new { Ractor.receive; {processed: 1, failed: 0} }
+    orders = SolidJobs::Orders.new
+    processor = Ractor.new(orders.to_ractor) do |pipes|
+      heard = Queue.new
+      SolidJobs::Orders.listen(pipes) { |order| heard << order }
+      {processed: 1, failed: 0} if heard.pop == :stop
+    end
     server.instance_variable_set(:@started, true)
+    server.instance_variable_set(:@orders, orders)
     server.instance_variable_set(:@ractors, [processor])
 
     assert_equal [{processed: 1, failed: 0}], server.stop
