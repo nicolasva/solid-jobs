@@ -74,6 +74,19 @@ class BackendWorkerTest < Minitest::Test
     assert_operator backend.extensions(1).size, :>=, 2
   end
 
+  # Ruby raises it in the main thread for Ctrl-C. It is no failure of the job,
+  # which is delivered again once its lease has ended.
+  def test_an_interrupt_ends_the_worker_and_settles_nothing
+    backend = LeasedBackend.new([30])
+    worker = Thread.new { run_worker(backend) }
+    worker.report_on_exception = false
+    sleep 0.01 until backend.calls.any? { |name,| name == :extend }
+    worker.raise(Interrupt)
+
+    assert_raises(Interrupt) { worker.join }
+    assert_equal %i[claim close extend], backend.calls.map(&:first).uniq.sort
+  end
+
   private
 
   def run_worker(backend)

@@ -82,6 +82,45 @@ class RaisingFinalFailureJob < CountedFailingJob
   after_final_failure { |_envelope, _error| raise KeyError, "nobody to tell" }
 end
 
+# What a task can raise besides an ordinary error, with what is stored.
+class HostileJob < CountedJob
+  Strange = Class.new(Exception)
+  Silent = Class.new(StandardError) { def message = raise("no message") }
+  STORED = {
+    "missing method" => ["NotImplementedError", "not written"],
+    "endless" => ["SystemStackError", "stack level too deep"],
+    "syntax" => ["SyntaxError", /syntax/],
+    "missing file" => ["LoadError", /cannot load such file/],
+    "memory" => ["NoMemoryError", "failed to allocate memory"],
+    "strange" => ["HostileJob::Strange", "not an ordinary error"],
+    "silent" => ["HostileJob::Silent", "(its message cannot be read)"],
+    "exit" => ["SystemExit", "exit"],
+  }.freeze
+
+  def execute_task(what)
+    super()
+    case what
+    when "missing method" then raise NotImplementedError, "not written"
+    when "endless" then recurse
+    when "syntax" then eval("def")
+    when "missing file" then require "a_file_that_does_not_exist"
+    when "memory" then raise NoMemoryError, "failed to allocate memory"
+    when "strange" then raise Strange, "not an ordinary error"
+    when "silent" then raise Silent
+    when "exit" then exit
+    end
+  end
+
+  def recurse = recurse
+end
+
+class HostileCallbacksJob < CountedFailingJob
+  retry_delay { |_failure_count, _error, _envelope| raise NotImplementedError, "no delay" }
+  after_final_failure { |_envelope, _error| raise NotImplementedError, "no alert" }
+end
+
+autoload :UnloadableJob, File.join(__dir__, "a_file_that_does_not_exist")
+
 # Its callbacks last until they are interrupted.
 class SlowCallbackJob < CountedFailingJob
   STARTED = "solid-jobs:callback-started"
@@ -302,6 +341,53 @@ class RedisFailureTest < Minitest::Test
     assert_equal({processed: 0, failed: 1}, stop_engine)
     assert_equal 1, events("job.dead", id)
     assert_match(/final_failure_callback of RaisingFinalFailureJob failed for job #{id}: KeyError: nobody to tell/, @log.string)
+  end
+
+  def test_no_exception_of_a_task_ends_the_engine
+    raise_in_a_task(HostileJob::STORED.keys - ["exit"])
+  end
+
+  # Alone, because it ended the whole process: here, an Engine is a thread.
+  def test_a_task_that_calls_exit_does_not_end_the_engine
+    raise_in_a_task(["exit"])
+  end
+
+  def test_no_exception_of_a_callback_ends_the_engine
+    retried = publish("HostileCallbacksJob", max_failures: 1)
+    discarded = publish("HostileCallbacksJob")
+    start_engine
+    wait_until { settled? }
+
+    assert_equal({processed: 0, failed: 2}, stop_engine)
+    assert_equal [retried], ids(@direct.call("ZRANGE", RETRIES, 0, -1))
+    assert_equal [discarded], ids(@direct.call("ZRANGE", DISCARDED, 0, -1))
+    assert_match(/retry_delay_callback of HostileCallbacksJob failed for job #{retried}: NotImplementedError: no delay/, @log.string)
+    assert_match(/final_failure_callback of HostileCallbacksJob failed for job #{discarded}: NotImplementedError: no alert/, @log.string)
+  end
+
+  # The class is looked for twice: to run the task, then for its callbacks.
+  def test_a_task_whose_file_cannot_be_loaded_does_not_end_the_engine
+    retried = publish("UnloadableJob", max_failures: 1)
+    discarded = publish("UnloadableJob")
+    publish("CountedJob")
+    start_engine
+    wait_until { settled? }
+
+    assert_equal({processed: 1, failed: 2}, stop_engine)
+    stored = [RETRIES, DISCARDED].map { |set| @direct.call("ZRANGE", set, 0, -1).map { |raw| JSON.parse(raw) } }
+    assert_equal [[retried, "LoadError"], [discarded, "LoadError"]], stored.map { |(job)| job.values_at("id", "exception_type") }
+    refute_match(/callback/, @log.string, "it is not known whether it has one")
+  end
+
+  def test_an_instrumenter_that_ends_a_job_before_it_starts_does_not_end_the_engine
+    FailureProbe.before["job.started"] = -> { raise NoMemoryError, "failed to allocate memory" }
+    task_id = publish("CountedJob")
+    start_engine
+    wait_until { @direct.call("ZCARD", DISCARDED) == 1 && claimed.empty? }
+
+    assert_equal({processed: 0, failed: 1}, stop_engine)
+    assert_equal [task_id], ids(@direct.call("ZRANGE", DISCARDED, 0, -1))
+    assert_equal 0, runs
   end
 
   # What stops an Engine is an error too. It is not one of the callback.
@@ -567,6 +653,21 @@ class RedisFailureTest < Minitest::Test
     )
   end
 
+  def raise_in_a_task(cases)
+    cases.each { |what| publish("HostileJob", what) }
+    start_engine
+    wait_until { settled? }
+
+    assert_equal({processed: 0, failed: cases.size}, stop_engine)
+    stored = @direct.call("ZRANGE", DISCARDED, 0, -1).map { |raw| JSON.parse(raw) }.to_h do |job|
+      [job["arguments"].first, job.values_at("exception_type", "exception_message")]
+    end
+    assert_equal cases.sort, stored.keys.sort
+    cases.each do |what|
+      HostileJob::STORED.fetch(what).zip(stored.fetch(what)) { |expected, text| assert_operator expected, :===, text, what }
+    end
+  end
+
   def start_engine(quiet: false)
     @config.instrumenter = FailureProbe
     @engine = SolidJobs::Engine.new(@config, identity: "host:1:x", processor_id: 0)
@@ -629,7 +730,8 @@ class RedisFailureTest < Minitest::Test
   def settled?
     raise "the Engine has ended: #{@thread.value.inspect}" unless @thread.alive?
 
-    runs.positive? && claimed.empty? && ready.empty?
+    # In this order: a job goes from the second list to the first one.
+    runs.positive? && ready.empty? && claimed.empty?
   end
 
   def events(name, id)

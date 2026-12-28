@@ -22,3 +22,10 @@ class ReliabilityTask
     end
   end
 end
+
+# Its own file is there, the one that it needs is not.
+class MissingFileTask < ReliabilityTask
+  def execute_task(*) = require("a_file_that_does_not_exist")
+end
+
+autoload :UnloadableTask, File.join(__dir__, "a_file_that_does_not_exist")

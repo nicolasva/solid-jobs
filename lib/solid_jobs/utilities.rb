@@ -68,6 +68,14 @@ module SolidJobs
       text.dup.force_encoding(Encoding::UTF_8).scrub
     end
 
+    # The method #message of an error can raise too. In a Ractor, that of LoadError
+    # does when the missing library is one that Ruby used to contain.
+    def error_message(error)
+      error.message.to_s
+    rescue ApplicationFailure
+      "(its message cannot be read)"
+    end
+
     # A sorted-set score as returned by Redis, where "inf" and "-inf" are valid.
     def redis_score(value)
       return Float(value) unless value.is_a?(String)

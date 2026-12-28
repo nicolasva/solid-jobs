@@ -2,6 +2,37 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.10.2] - 2026-12-28
+
+Upgrade if a task of yours can raise something else than a `StandardError`, such as
+`NotImplementedError`.
+
+### Changed
+
+- With SolidEngine and `execution_mode = :thread`, a task that calls `exit` or `abort` no
+  longer ends the whole server: the task fails, as with any other error. Send `TERM` to the
+  server to stop it.
+
+### Fixed
+
+- **What a task raises no longer ends the Engine that runs it.** Something else than a
+  `StandardError` still did: `NotImplementedError`, an endless recursion, `exit`, a file that
+  cannot be loaded. The server went on without this Engine, and once it had none left, it ran
+  nothing more and still said that it was running. After its restart, the task came back and
+  did the same again. The task now fails: it is retried or discarded, and its error is
+  stored. The same goes for a `retry_delay`, for an `after_final_failure` and for the workers
+  of SolidEngine. Only `Interrupt` and the other signals still end an Engine, if a task
+  raises them itself.
+- An error whose method `message` raises ended the Engine as well. It is now stored with the
+  message "(its message cannot be read)".
+
+### Known limit
+
+- Before Ruby 4.0, an Engine no longer hears the stop once a job has waited for another
+  Ractor. On Ruby 3.4, `require` in a job does that too: load the libraries when the
+  application starts. Older versions have this limit as well, see "Ruby versions and Ractors"
+  in `docs/reliability.md`.
+
 ## [0.10.1] - 2026-12-28
 
 Upgrade if one of your tasks has a `retry_delay` or an `after_final_failure`.

@@ -31,6 +31,21 @@ class AckWindowInterceptor
   end
 end
 
+# What a task can raise besides an ordinary error.
+class HostileTaskJob
+  include SolidJobs::Task
+
+  def execute_task(what)
+    case what
+    when "missing method" then raise NotImplementedError, "not written"
+    when "endless" then recurse
+    when "exit" then exit
+    end
+  end
+
+  def recurse = recurse
+end
+
 # The two callbacks of the README, written as blocks. They use what a block can
 # use in a Ractor: a frozen constant, a local variable whose value cannot
 # change, a method of the class.

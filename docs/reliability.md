@@ -56,6 +56,9 @@ stolen. See "When a server is gone" below.
 - After the application effect but before completion: recovery replays it.
 - Redis unavailable, or refusing the write, once the task has run: see "Settling
   a task" below.
+- Whatever the code of the application raises, also `exit`, it ends the task, never
+  its Engine. The task is retried or discarded even if its `retry_delay` raises, which
+  gives it the default delay, or its final-failure callback. Both are logged.
 - Graceful shutdown: the active task may finish within the configured timeout;
   otherwise it is interrupted and requeued.
 - `SIGKILL`: recovery relies exclusively on Redis state.
@@ -67,8 +70,8 @@ Known gaps, which older versions have as well, to be closed by later versions:
 
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
-- an error whose `message` method raises stops the Engine while its claim is
-  kept (R02c);
+- a task that raises `Interrupt` or another `SignalException` itself stops its
+  Engine: Ruby uses them for the signals;
 - a task that ends its server each time, for example because it takes all the
   memory, comes back without a limit.
 
@@ -376,6 +379,14 @@ on 3.3 and 3.4: a job or an instrumenter that starts threads (`Thread.new`,
 `Net::HTTP` does on 3.3. The node of a frozen Engine still looks alive, so its job
 only runs again once the server is gone. `Conductor#start` warns when several
 Engines run on such a Ruby.
+
+**Before Ruby 4.0, an Engine no longer hears the stop once a job has waited for
+another Ractor.** On 3.4, this is also what `require` does, and a constant that Ruby
+only loads when it is used (`autoload`); 3.2 and 3.3 refuse them in a Ractor. Such a
+Ruby only knows one waiting thread in each Ractor, and never wakes up the one that
+waited for the stop. The Engine goes on with the next jobs. At the end, the server
+abandons it after the time given in "Bounded shutdown": the job in progress is cut, and
+runs again later. Load the libraries when the application starts.
 
 **Redis behind a host name.** Since Ruby 3.4, `Socket.tcp` starts threads to look
 up a host name. When Redis restarted, some Engines of 0.6.1 then stood still for

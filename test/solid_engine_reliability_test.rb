@@ -56,10 +56,10 @@ class SolidEngineReliabilityTest < Minitest::Test
     @client = SolidJobs::Backends::SolidEngine.new(url: target, lease_ms: LEASE_MS)
   end
 
-  def enqueue(count)
+  def enqueue(count, task = "ReliabilityTask")
     @client = client
     ids = Array.new(count) { |index| SecureRandom.uuid.tap { |id| @client.enqueue(
-      {"id" => id, "task" => "ReliabilityTask", "arguments" => [index], "channel" => "rel", "max_failures" => 0},
+      {"id" => id, "task" => task, "arguments" => [index], "channel" => "rel", "max_failures" => 0},
       max_attempts: 5,
     ) } }
     ids
@@ -214,6 +214,23 @@ class SolidEngineReliabilityTest < Minitest::Test
     start_server(durability: "memory")
     client
     assert_equal ids.size, states(ids).count(:missing), "memory durability must not claim persistence"
+  end
+
+  # The next job still runs, although there is a single worker. A process of its own
+  # for each mode: on Ruby 3.4, a worker that has called `require` no longer hears
+  # the stop, see docs/reliability.md.
+  def test_a_file_that_cannot_be_loaded_does_not_end_the_worker
+    start_server
+    %w[ractor thread].each.with_index(1) do |mode, round|
+      start_worker("RELIABILITY_MODE" => mode)
+      lost = enqueue(1, "MissingFileTask") + enqueue(1, "UnloadableTask")
+      wait_for(message: "both jobs to fail, #{mode}") { states(lost) == %i[dead dead] }
+      last = enqueue(1).first
+      wait_for(message: "the next job to complete, #{mode}") { state(last) == :completed }
+      assert_equal round, done(0), mode
+      kill(@pids.last, "KILL")
+      reap(@pids.pop)
+    end
   end
 
   # P1: TERM = quiet + stop; the active job finishes and is ACKed, nothing new is claimed.

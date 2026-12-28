@@ -10,7 +10,7 @@ module SolidJobs
       now = Time.now
       now_ms = Utilities.realtime_milliseconds
       failure_count = Integer(payload.fetch("failure_count", 0)) + 1
-      payload["exception_message"] = Utilities.readable_text(@error.message)
+      payload["exception_message"] = Utilities.readable_text(Utilities.error_message(@error))
       payload["exception_type"] = @error.class.name
       payload["first_failed_ms"] ||= now_ms
       payload["last_failed_ms"] = now_ms
@@ -37,7 +37,7 @@ module SolidJobs
           payload,
           **telemetry_attributes,
           error_class: @error.class.name,
-          error_message: @error.message.to_s,
+          error_message: Utilities.error_message(@error),
         )
         append_message("retry scheduled")
         next_attempt
@@ -100,19 +100,18 @@ module SolidJobs
     def call_task(payload, name, *arguments)
       task = resolve_task(payload)
       task.public_send(name, *arguments) if task.respond_to?(name)
-    rescue ExecutionHalt
-      raise
-    rescue StandardError => error
+    rescue ApplicationFailure => error
       @config.logger.error(
         "SolidJobs: #{name} of #{payload["task"]} failed for job #{payload["id"]}: " \
-        "#{error.class}: #{Utilities.readable_text(error.message)}",
+        "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}",
       )
       nil
     end
 
+    # nil if there is no such class, or if its file cannot be loaded.
     def resolve_task(payload)
       Utilities.constantize(payload.fetch("task"))
-    rescue NameError
+    rescue ApplicationFailure
       nil
     end
 
@@ -147,7 +146,7 @@ module SolidJobs
         payload,
         **telemetry_attributes,
         error_class: @error.class.name,
-        error_message: @error.message.to_s,
+        error_message: Utilities.error_message(@error),
       )
     end
   end

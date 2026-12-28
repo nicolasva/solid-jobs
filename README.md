@@ -177,6 +177,9 @@ override, or if it raises or returns a delay that is not finite, SolidJobs uses
 capped exponential backoff with equal jitter. If `after_final_failure` raises, the
 error is logged and the task is discarded as usual.
 
+Whatever a task raises only makes this task fail, also `NotImplementedError`, an
+endless recursion or `exit`.
+
 Both blocks run in a Ractor, like the task itself. They can use their parameters,
 frozen constants and the methods of the class, but no local variable whose value can
 change: SolidJobs then logs a warning when it loads the class, and only the workers of

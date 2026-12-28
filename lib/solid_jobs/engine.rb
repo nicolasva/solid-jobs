@@ -85,16 +85,14 @@ module SolidJobs
           envelope = claim.envelope
           register_work(claim, envelope)
           attributes = telemetry_attributes(claim)
-          started_at = nil
+          started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
           begin
             interruptible do
               Instrumentation.emit(@config, :started, envelope, **attributes)
               started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
               @executor.execute(envelope)
             end
-          rescue ExecutionHalt
-            raise
-          rescue StandardError => error
+          rescue ApplicationFailure => error
             duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at
             record_failure(claim, envelope, error, attributes, duration)
             complete(claim)
@@ -152,7 +150,7 @@ module SolidJobs
           **attributes,
           duration: duration,
           error_class: error.class.name,
-          error_message: error.message.to_s,
+          error_message: Utilities.error_message(error),
         )
         FailurePolicy.call(
           config: @config,

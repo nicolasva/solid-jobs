@@ -69,12 +69,10 @@ module SolidJobs
         hold(claim)
         begin
           @executor.execute(envelope)
-        rescue ExecutionHalt
-          raise
-        rescue StandardError => error
+        rescue ApplicationFailure => error
           duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
           Instrumentation.emit(@config, :failed, envelope, **attributes, duration: duration,
-                               error_class: error.class.name, error_message: error.message.to_s)
+                               error_class: error.class.name, error_message: Utilities.error_message(error))
           handle_failure(claim, envelope, error, attributes)
           @failed += 1
         else
@@ -97,12 +95,12 @@ module SolidJobs
           delay = usable_delay(envelope, decision) || backoff(failure_count)
           settle(claim) { @backend.retry_job(claim, delay: delay) }
           Instrumentation.emit(@config, :retry_scheduled, envelope, **attributes,
-                               error_class: error.class.name, error_message: error.message.to_s)
+                               error_class: error.class.name, error_message: Utilities.error_message(error))
         else
           call_task(envelope, task, :final_failure_callback, envelope, error) if decision != :drop
           settle(claim) { @backend.fail_job(claim) }
           Instrumentation.emit(@config, :dead, envelope, **attributes,
-                               error_class: error.class.name, error_message: error.message.to_s)
+                               error_class: error.class.name, error_message: Utilities.error_message(error))
         end
       end
 
@@ -110,10 +108,10 @@ module SolidJobs
       # retried or discarded.
       def call_task(envelope, task, name, *arguments)
         task.public_send(name, *arguments) if task.respond_to?(name)
-      rescue StandardError => error
+      rescue ApplicationFailure => error
         @config.logger.error(
           "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \
-          "#{error.class}: #{Utilities.readable_text(error.message)}",
+          "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}",
         )
         nil
       end
@@ -141,9 +139,10 @@ module SolidJobs
         (ceiling / 2) + (rand * ceiling / 2)
       end
 
+      # nil if there is no such class, or if its file cannot be loaded.
       def resolve_task(envelope)
         Utilities.constantize(envelope.fetch("task"))
-      rescue NameError
+      rescue ApplicationFailure
         nil
       end
 

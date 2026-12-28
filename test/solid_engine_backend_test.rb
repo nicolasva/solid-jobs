@@ -233,6 +233,52 @@ class SolidEngineBackendTest < Minitest::Test
     SolidJobs.reset!
   end
 
+  # What a task can raise besides an ordinary error.
+  class HostileJob
+    include SolidJobs::Task
+    task_options channel: "bulk", max_failures: 0
+    Silent = Class.new(StandardError) { def message = raise("no message") }
+
+    def execute_task(what)
+      case what
+      when "missing method" then raise NotImplementedError, "not written"
+      when "endless" then recurse
+      when "silent" then raise Silent
+      when "exit" then exit
+      end
+    end
+
+    def recurse = recurse
+  end
+
+  class HostileCallbacksJob < BlockCallbacksJob
+    def self.retry_delay_callback(*) = raise(NotImplementedError, "no delay")
+    def self.final_failure_callback(*) = raise(NotImplementedError, "no alert")
+  end
+
+  # The next job still runs, although there is a single worker. As a thread, `exit`
+  # even ended the whole process.
+  def test_nothing_that_a_task_raises_ends_a_worker_in_each_execution_mode
+    conductor = nil
+    SolidJobs.testing!(:disable)
+    %i[ractor thread].each do |mode|
+      config = routed_config(mode)
+      SolidJobs.use_config(config)
+      conductor = SolidJobs::Conductor.new(config: config).start
+      ids = ["missing method", "endless", "silent", "exit"].map { |what| HostileJob.enqueue(what) }
+      ids << HostileCallbacksJob.with_options(channel: "bulk", max_failures: 0).enqueue
+      ids.each { |id| wait_for(id, :dead) }
+      wait_for(FileRecorder.enqueue("next"), :completed)
+      results = conductor.stop
+
+      assert_equal [1, 5], %i[processed failed].map { |count| results.sum { |result| result[count] } }, mode
+    end
+  ensure
+    conductor&.stop if conductor&.running?
+    FileUtils.rm_f(FileRecorder::PATH)
+    SolidJobs.reset!
+  end
+
   class LastingRecorder
     include SolidJobs::Task
     task_options channel: "bulk", max_failures: 0

@@ -20,5 +20,7 @@ stopping = Queue.new
 Signal.trap("TERM") { stopping << true }
 puts "READY"
 $stdout.flush
-stopping.pop
+# Not `stopping.pop`: with Ractors alone, Ruby sees every thread of the main Ractor
+# asleep and ends the process ("No live threads left. Deadlock?").
+sleep 0.05 while stopping.empty?
 conductor.stop

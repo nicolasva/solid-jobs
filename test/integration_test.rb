@@ -165,6 +165,23 @@ class IntegrationTest < Minitest::Test
     server&.stop if server&.running?
   end
 
+  # Each one ended the only Engine of this server, which went on without it.
+  def test_a_server_survives_whatever_a_task_raises
+    @config.concurrency = 1
+    server = SolidJobs::Conductor.new(config: @config).start
+    task_ids = ["missing method", "endless", "exit"].map { |what| HostileTaskJob.with_options(max_failures: 0).enqueue(what) }
+    RedisResultJob.enqueue("after the errors")
+    wait_until(8) { @config.redis_pool.call("GET", "solid-jobs:test-result") == "after the errors" }
+    results = server.stop
+
+    discarded = SolidJobs::DiscardedTasks.new(config: @config).to_a.to_h { |task| [task.id, task.envelope["exception_type"]] }
+    assert_equal task_ids.zip(%w[NotImplementedError SystemStackError SystemExit]).to_h, discarded
+    assert_equal 1, results.sum { |result| result.fetch(:processed) }
+    assert_equal 3, results.sum { |result| result.fetch(:failed) }
+  ensure
+    server&.stop if server&.running?
+  end
+
   # Each Engine runs in its own Ractor, where Ruby refuses to call a method that
   # was defined with an ordinary block. The first failure ended the Engine.
   def test_the_callbacks_of_a_task_run_in_a_server_when_they_are_blocks
