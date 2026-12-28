@@ -233,6 +233,24 @@ class SolidEngineReliabilityTest < Minitest::Test
     end
   end
 
+  # Such a process has the connection of the worker. When it came back from the task, it
+  # was a second worker, and the task waited for its end. See also fork_guard_test.rb.
+  def test_a_process_that_a_task_forks_does_not_come_back_to_the_worker
+    start_server
+    worker = start_worker("RELIABILITY_MODE" => "thread")
+    ids = enqueue(3, "ForkingTask") + enqueue(1, "ForkingCallbackTask")
+    wait_for(message: "the four jobs to end") { (states(ids) - %i[completed dead]).empty? }
+    last = enqueue(1).first
+    wait_for(message: "the next job to end") { state(last) == :completed }
+
+    assert_equal %i[completed completed completed dead], states(ids)
+    ways = ["way 0, status 3", "way 0, status 3", "way 1, status 1", "way 2, status 0"]
+    assert_equal ways, log_lines.filter_map { |line| line[/way.*/] }.sort
+    assert_equal ["#{worker} done 0"], log_lines.grep(/done/)
+  ensure
+    log_lines.filter_map { |line| line[/ child (\d+)$/, 1] }.each { |pid| kill(Integer(pid), "KILL") } if @log
+  end
+
   # P1: TERM = quiet + stop; the active job finishes and is ACKed, nothing new is claimed.
   def test_clean_stop_lets_the_active_job_finish
     start_server

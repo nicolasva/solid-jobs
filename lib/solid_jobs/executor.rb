@@ -27,9 +27,13 @@ module SolidJobs
       task = Utilities.constantize(task_name).new
       task.task_id = envelope["id"] if task.respond_to?(:task_id=)
       interceptors = config.execute_interceptors
-      return task.execute_task(*arguments) if interceptors.empty?
-
-      interceptors.call(Execution.new(task, envelope)) { task.execute_task(*arguments) }
+      ForkGuard.call do
+        if interceptors.empty?
+          task.execute_task(*arguments)
+        else
+          interceptors.call(Execution.new(task, envelope)) { task.execute_task(*arguments) }
+        end
+      end
     end
   end
 end

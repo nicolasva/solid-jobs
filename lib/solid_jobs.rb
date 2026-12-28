@@ -6,6 +6,7 @@ require "solid_redis"
 
 require_relative "solid_jobs/version"
 require_relative "solid_jobs/errors"
+require_relative "solid_jobs/fork_guard"
 require_relative "solid_jobs/utilities"
 require_relative "solid_jobs/keyspace"
 require_relative "solid_jobs/ractor_support"

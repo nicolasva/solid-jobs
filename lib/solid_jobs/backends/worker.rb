@@ -107,7 +107,7 @@ module SolidJobs
       # An error of a callback neither ends the worker nor keeps the job from being
       # retried or discarded.
       def call_task(envelope, task, name, *arguments)
-        task.public_send(name, *arguments) if task.respond_to?(name)
+        ForkGuard.call { task.public_send(name, *arguments) } if task.respond_to?(name)
       rescue ApplicationFailure => error
         @config.logger.error(
           "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \

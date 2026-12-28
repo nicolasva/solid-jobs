@@ -28,4 +28,26 @@ class MissingFileTask < ReliabilityTask
   def execute_task(*) = require("a_file_that_does_not_exist")
 end
 
+# Forks without a block. The new process leaves the task in one of three ways, and
+# the task waits for its end.
+class ForkingTask < ReliabilityTask
+  def execute_task(way)
+    child = fork
+    if child
+      log("child #{child}")
+      Process.wait(child)
+      log("way #{way}, status #{$?.exitstatus}")
+    else
+      exit 3 if way == 0
+      raise "error of the child" if way == 1
+    end
+  end
+end
+
+class ForkingCallbackTask < ReliabilityTask
+  def execute_task(*) = raise("a failure")
+
+  def self.final_failure_callback(*) = ForkingTask.new.execute_task(0)
+end
+
 autoload :UnloadableTask, File.join(__dir__, "a_file_that_does_not_exist")

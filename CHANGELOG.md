@@ -21,17 +21,23 @@ Upgrade if a task of yours can raise something else than a `StandardError`, such
   nothing more and still said that it was running. After its restart, the task came back and
   did the same again. The task now fails: it is retried or discarded, and its error is
   stored. The same goes for a `retry_delay`, for an `after_final_failure` and for the workers
-  of SolidEngine. Only `Interrupt` and the other signals still end an Engine, if a task
-  raises them itself.
+  of SolidEngine. Only a task that raises `Interrupt` or another signal itself, or that calls
+  `Thread.exit`, still ends its Engine.
 - An error whose method `message` raises ended the Engine as well. It is now stored with the
   message "(its message cannot be read)".
+- **A process that a task forks without a block ends where the task ends.** When it raised an
+  error in the task, or simply returned from it, it came back to the server as a second one:
+  it took the next jobs, through the same connections and under the same identity, while the
+  task waited for its end. The same goes for a `retry_delay` and an `after_final_failure`.
 
 ### Known limit
 
 - Before Ruby 4.0, an Engine no longer hears the stop once a job has waited for another
   Ractor. On Ruby 3.4, `require` in a job does that too: load the libraries when the
-  application starts. Older versions have this limit as well, see "Ruby versions and Ractors"
-  in `docs/reliability.md`.
+  application starts. On Ruby 3.2, a job that waits for another Ractor sometimes never ends.
+  Older versions of SolidJobs have this limit as well, see "Ruby versions and Ractors" in
+  `docs/reliability.md`. This section now also tells why a job should use `spawn` rather
+  than `fork`.
 
 ## [0.10.1] - 2026-12-28
 

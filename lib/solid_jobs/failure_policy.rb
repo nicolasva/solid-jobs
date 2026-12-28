@@ -99,7 +99,7 @@ module SolidJobs
     # retried or discarded.
     def call_task(payload, name, *arguments)
       task = resolve_task(payload)
-      task.public_send(name, *arguments) if task.respond_to?(name)
+      ForkGuard.call { task.public_send(name, *arguments) } if task.respond_to?(name)
     rescue ApplicationFailure => error
       @config.logger.error(
         "SolidJobs: #{name} of #{payload["task"]} failed for job #{payload["id"]}: " \

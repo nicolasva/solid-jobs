@@ -59,6 +59,8 @@ stolen. See "When a server is gone" below.
 - Whatever the code of the application raises, also `exit`, it ends the task, never
   its Engine. The task is retried or discarded even if its `retry_delay` raises, which
   gives it the default delay, or its final-failure callback. Both are logged.
+- A process that a task forks without a block ends where the task ends, with the status
+  of `exit`, or with 1 after an error. It never comes back to the server.
 - Graceful shutdown: the active task may finish within the configured timeout;
   otherwise it is interrupted and requeued.
 - `SIGKILL`: recovery relies exclusively on Redis state.
@@ -71,7 +73,7 @@ Known gaps, which older versions have as well, to be closed by later versions:
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
 - a task that raises `Interrupt` or another `SignalException` itself stops its
-  Engine: Ruby uses them for the signals;
+  Engine: Ruby uses them for the signals. So does a task that calls `Thread.exit`;
 - a task that ends its server each time, for example because it takes all the
   memory, comes back without a limit.
 
@@ -382,11 +384,17 @@ Engines run on such a Ruby.
 
 **Before Ruby 4.0, an Engine no longer hears the stop once a job has waited for
 another Ractor.** On 3.4, this is also what `require` does, and a constant that Ruby
-only loads when it is used (`autoload`); 3.2 and 3.3 refuse them in a Ractor. Such a
-Ruby only knows one waiting thread in each Ractor, and never wakes up the one that
-waited for the stop. The Engine goes on with the next jobs. At the end, the server
-abandons it after the time given in "Bounded shutdown": the job in progress is cut, and
-runs again later. Load the libraries when the application starts.
+only loads when it is used (`autoload`). Such a Ruby only knows one waiting thread in
+each Ractor, and never wakes up the one that waited for the stop. The Engine goes on
+with the next jobs. At the end, the server abandons it after the time given in "Bounded
+shutdown": the job in progress is cut, and runs again later. On 3.2, it is sometimes the
+job that is never woken up again. Load the libraries when the application starts.
+
+**A job should not use `fork`.** Ruby 4.0 refuses it in a Ractor. Ruby 3 allows it, but in
+a process with several Ractors, the new process can stay inside `fork` for ever, with or
+without a block, and the job waits for it. `spawn` and `system` are safe on each version.
+A server can fork safely if it only has channels of SolidEngine, with
+`execution_mode = :thread`: it then has a single Ractor.
 
 **Redis behind a host name.** Since Ruby 3.4, `Socket.tcp` starts threads to look
 up a host name. When Redis restarted, some Engines of 0.6.1 then stood still for
