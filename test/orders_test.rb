@@ -53,6 +53,59 @@ class OrdersTest < Minitest::Test
     assert IO.select([reader], nil, nil, 0)
   end
 
+  # --- The alarm: a part of the server that ends before it is told to stop -----
+
+  def test_the_server_learns_once_which_parts_have_ended_by_themselves
+    refute_predicate @orders, :alarm?
+    assert_empty @orders.take_alarms
+    ended = %w[heartbeat scheduler].map do |name|
+      Ractor.new(@orders.to_ractor, name) { |pipes, part| SolidJobs::Orders.give_alarm(pipes, part) && :given }
+    end
+    assert_equal %i[given given], ended.map { |ractor| SolidJobs::RactorSupport.value(ractor) }
+
+    assert_predicate @orders, :alarm?
+    assert_equal %w[heartbeat scheduler], @orders.take_alarms.sort
+    refute_predicate @orders, :alarm?
+    assert_empty @orders.take_alarms
+  end
+
+  # What it has written with must not take the pipes along, once Ruby collects it.
+  def test_a_part_that_has_ended_leaves_the_pipes_to_the_others
+    20.times { SolidJobs::Orders.give_alarm(@orders.to_ractor, "scheduler") }
+    GC.start
+    SolidJobs::Orders.give_alarm(@orders.to_ractor, "heartbeat")
+
+    assert_equal "heartbeat", @orders.take_alarms.last
+  end
+
+  def test_a_part_that_ends_after_the_stop_gives_no_alarm
+    @orders.give(:quiet)
+    assert SolidJobs::Orders.give_alarm(@orders.to_ractor, "scheduler")
+    @orders.take_alarms
+    @orders.give(:stop)
+
+    assert_nil SolidJobs::Orders.give_alarm(@orders.to_ractor, "scheduler")
+    refute_predicate @orders, :alarm?
+  end
+
+  def test_a_forked_process_gives_no_alarm
+    pipes = @orders.to_ractor
+    Process.wait(fork { exit!(SolidJobs::Orders.give_alarm(pipes, "backend worker 0").nil?) })
+
+    assert_predicate $?, :success?
+    refute_predicate @orders, :alarm?
+  end
+
+  # Conductor#running? can come from another thread than the stop.
+  def test_there_is_no_alarm_any_more_once_the_pipes_are_closed
+    orders = SolidJobs::Orders.new
+    SolidJobs::Orders.give_alarm(orders.to_ractor, "scheduler")
+    orders.close
+
+    refute_predicate orders, :alarm?
+    assert_empty orders.take_alarms
+  end
+
   private
 
   # What a Ractor hears until it is told to stop. The thread must not end by itself, see

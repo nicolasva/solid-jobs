@@ -165,6 +165,17 @@ class SolidEngineConnectionTest < Minitest::Test
   end
 
   # An error reply is complete: the connection is as good as before.
+  # Another program can have published it. The worker takes the next one.
+  def test_a_claim_refuses_a_payload_that_is_not_an_envelope
+    ['["a list"]', "12", "null", "no JSON"].each do |payload|
+      claimed = [1, *Array.new(16, 0), 1, 1, 0, 1, payload.bytesize].pack("C17Q<3L<2") + payload
+      @server.answer_next { |type, id| FakeServer.frame(type | Engine::RESPONSE_BIT, id, claimed) }
+
+      assert_raises(JSON::ParserError, payload) { @engine.claim }
+    end
+    assert_equal 1, @server.connections
+  end
+
   def test_an_error_reply_keeps_the_connection
     message = "no such job".b
     @server.answer_next { |_type, id| FakeServer.frame(Engine::ERROR, id, [2, message.bytesize].pack("S<L<") + message) }

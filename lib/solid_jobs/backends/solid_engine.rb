@@ -118,9 +118,11 @@ module SolidJobs
         job_id = unpack_u128(reply, 1)
         reservation_id, fencing, deadline, attempts, length = reply.byteslice(17, 32).unpack("Q<Q<Q<L<L<")
         payload = reply.byteslice(49, length)
+        envelope = JSON.parse(payload)
+        raise JSON::ParserError, "the payload of a job is not an envelope of SolidJobs" unless envelope.is_a?(Hash)
+
         Lease.new(job_id: job_id, reservation_id: reservation_id, fencing_token: fencing,
-                  lease_deadline: deadline, attempts: attempts, payload: payload,
-                  envelope: JSON.parse(payload))
+                  lease_deadline: deadline, attempts: attempts, payload: payload, envelope: envelope)
       end
 
       def ack(lease)

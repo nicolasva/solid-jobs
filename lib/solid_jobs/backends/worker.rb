@@ -9,7 +9,12 @@ module SolidJobs
     class Worker
       IDLE_SLEEP = 0.02
 
-      attr_reader :processed, :failed
+      # What the network can answer to a correct request.
+      LOST_CONNECTION = [SystemCallError, IOError, SocketError, Backends::SolidEngine::ProtocolError].freeze
+      private_constant :LOST_CONNECTION
+
+      # +job+: the envelope of the job in progress, nil between two jobs.
+      attr_reader :processed, :failed, :job
 
       def initialize(config:, backend_name:, channels:, processor_id: 0)
         @config = config
@@ -30,12 +35,7 @@ module SolidJobs
             next
           end
 
-          claim = next_claim
-          if claim
-            perform(claim)
-          else
-            sleep IDLE_SLEEP
-          end
+          work
         end
         self
       ensure
@@ -45,6 +45,18 @@ module SolidJobs
 
       private
 
+      # What the engine refuses, for example because it has too much to do or because
+      # it stops, does not end the worker. A job that it did not settle comes back
+      # once its lease has ended.
+      def work
+        @job = nil
+        claim = next_claim
+        claim ? perform(claim) : sleep(IDLE_SLEEP)
+      rescue Backends::SolidEngine::Error => error
+        @config.logger.warn("SolidJobs backend refused a request, going on: #{error.message}")
+        sleep 0.1
+      end
+
       def next_claim
         @channels.length.times do
           channel = @channels[@cursor % @channels.length]
@@ -53,14 +65,14 @@ module SolidJobs
           return claim if claim
         end
         nil
-      rescue SystemCallError, IOError, EOFError, Backends::SolidEngine::ProtocolError => error
+      rescue *LOST_CONNECTION, JSON::ParserError, EncodingError => error
         @config.logger.warn("SolidJobs backend claim failed, retrying: #{error.class}: #{error.message}")
         sleep 0.1
         nil
       end
 
       def perform(claim)
-        envelope = claim.envelope
+        envelope = @job = claim.envelope
         attributes = {reservation_id: claim.reservation_id, attempt: claim.attempt,
                       **Instrumentation.worker_attributes(@processor_id)}
         Instrumentation.emit(@config, :reserved, envelope, **attributes)
@@ -132,6 +144,11 @@ module SolidJobs
         else
           attempt <= Integer(envelope.fetch("max_failures", 0))
         end
+      rescue ArgumentError, TypeError, RangeError => error # another program has written them
+        @config.logger.warn(
+          "SolidJobs cannot read the retry options of job #{envelope["id"]}, it is not retried: #{error.message}",
+        )
+        false
       end
 
       def backoff(failure_count)
@@ -153,7 +170,7 @@ module SolidJobs
         raise unless error.code == :stale_reservation
 
         @config.logger.warn("Claim fencing rejected stale settlement: #{claim.id}")
-      rescue SystemCallError, IOError, EOFError, Backends::SolidEngine::ProtocolError => error
+      rescue *LOST_CONNECTION => error
         # Settlement unknown: leave the lease to expire so the job is redelivered (at-least-once).
         @config.logger.warn("SolidJobs settlement failed, job will be redelivered: #{claim.id} #{error.class}: #{error.message}")
       end

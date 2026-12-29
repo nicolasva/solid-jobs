@@ -21,11 +21,11 @@ class LastingJob
   end
 end
 
-# Ends its Engine, see "Failure boundaries" in docs/reliability.md.
-class InterruptingJob
+# Ends its Engine, see SolidJobs::Supervision.
+class QuittingJob
   include SolidJobs::Task
 
-  def execute_task = raise(Interrupt, "from the job")
+  def execute_task = Thread.exit
 end
 
 # An instrumenter that needs more time for an event of the heartbeat than an
@@ -55,7 +55,7 @@ class ConductorLifecycleTest < Minitest::Test
 
   def teardown
     @command&.cleanup
-    @server&.stop if @server&.running?
+    @server&.stop
     @config.close
     super
   end
@@ -222,8 +222,8 @@ class ConductorLifecycleTest < Minitest::Test
   # Each Engine got the order as a message. One that had ended refused it, and this error
   # stopped the server.
   def test_a_server_can_be_quiet_although_an_engine_has_ended
-    publish("InterruptingJob")
-    capture_subprocess_io do # Ruby shows what has ended the Engine
+    publish("QuittingJob")
+    capture_subprocess_io do # its Ractor has its own log
       @server = SolidJobs::Conductor.new(config: @config).start
       wait_until(5) { @server.ractors.any? { |ractor| !accepts_messages?(ractor) } }
     end

@@ -72,10 +72,8 @@ Known gaps, which older versions have as well, to be closed by later versions:
 
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
   gets no reply, can leave the task twice (R03a);
-- a task that raises `Interrupt` or another `SignalException` itself stops its
-  Engine: Ruby uses them for the signals. So does a task that calls `Thread.exit`;
-- a task that ends its server each time, for example because it takes all the
-  memory, comes back without a limit.
+- a task that ends its server each time comes back without a limit. See "When a part of a
+  server ends by itself" for those that do, and for how to take one out.
 
 An Engine only reads the Redis of `config.redis`. A server therefore refuses to
 start when one of its channels is in another one (B01, since 0.8.0): its tasks
@@ -138,6 +136,56 @@ Up to 0.8.0, an outage of Redis of more than a minute was enough: each server
 took back the tasks that all the others were running. So was a clock one minute
 late. And a server whose process was not visible was taken for dead at once. Up to
 0.9.0, so was a quick restart of Redis on a copy more than a minute old.
+
+## When a part of a server ends by itself
+
+A server has a heartbeat, a scheduler, an Engine per unit of `concurrency`, and the workers
+of SolidEngine. Each works until the server is told to stop. One that ends before has met a
+defect of SolidJobs, or a task has ended its thread, and the server cannot replace it. Since
+0.11.0, the server no longer goes on without it:
+
+- This part logs `has ended by itself`, with its name, the reason and the task that it was
+  running, and emits `worker.degraded`.
+- The command `solid-jobs` then stops as after `TERM`: the other tasks in progress have
+  their `shutdown_timeout`. It ends with status 1.
+- The task of the part that has ended comes back like one of a server that has crashed, for
+  example when the next server starts on the same host. With SolidEngine, it comes back once
+  its lease has ended.
+
+**Run the command under a supervisor that starts it again.** With systemd,
+`Restart=on-failure` and `RestartSec=5`: without this pause, systemd gives up after five
+starts within ten seconds. With Docker, a restart policy such as `on-failure`. Kubernetes
+does it unless it is told otherwise.
+
+**A program that runs a `Conductor` itself** has to look at `running?` now and then. It
+becomes false as soon as a part has ended, but the other parts still work until the
+program calls `stop`. So do not write `conductor.stop if conductor.running?`: `stop` does
+nothing when there is nothing to stop. `abandoned` then names the part that has ended, and
+this `Conductor` refuses to start again: create another one.
+
+Up to 0.10.3, the server went on with the parts that were left and still said that it was
+running. Without an Engine, it ran nothing more. Once the heartbeat had ended, each Engine
+ended at its next task.
+
+**A task that ends its server each time** comes back at each start. Almost nothing that a
+task does ends its Engine, but these do:
+
+- it calls `Thread.exit`;
+- with `execution_mode = :thread`, it raises `Interrupt` or another `SignalException` itself.
+  In a Ractor, this only makes the task fail (since 0.11.0): Ruby raises the signals in the
+  main Ractor;
+- it fails, and another program has published it with a number that Ruby reads but cannot
+  write, such as `1e400`;
+- it takes all the memory, or makes Ruby itself crash. The whole process ends at once.
+
+The log names the task, except in the last case. This takes it out:
+
+```ruby
+channel = SolidJobs::Channel.new("default").pause
+# Start a server: it gives the task back to its channel, and leaves it there.
+channel.find { |task| task.id == "7ec33ed5-1b77-4bde-8960-bd77231f10ef" }&.remove
+channel.resume
+```
 
 ## When the reply of Redis is lost
 
@@ -393,6 +441,17 @@ the server come through a pipe. Two threads of the same job can still disturb ea
 in this way. With `execution_mode = :thread`, two jobs of SolidEngine can too, because
 they share the main Ractor.
 
+**Ruby 4.0 can take two threads of a Ractor for one.** It numbers the threads and fibers of
+each Ractor from 1, but the number of the first thread comes from the Ractor that creates it
+([correction](https://github.com/ruby/ruby/commit/bde63b65b7), in Ruby 4.1). When another
+thread gets this number too, a `Mutex` that both use raises `deadlock; recursive locking`
+instead of waiting. Up to 0.10.3, a server that only has channels of SolidEngine could lose a
+worker in this way, when a job ended while its lease was being extended. And a job that shares
+a `Mutex` with threads that it starts could fail, once in each Engine. Since 0.11.0, each
+Ractor of a server uses this number up when it starts. Only in an application that has started
+more than a thousand threads and fibers before its server, such a job can still fail once. A
+Ractor that a job creates has the same defect.
+
 **A job should not use `fork`.** Ruby 4.0 refuses it in a Ractor. Ruby 3 allows it, but in
 a process with several Ractors, the new process can stay inside `fork` for ever, with or
 without a block, and the job waits for it. `spawn` and `system` are safe on each version.
@@ -418,8 +477,9 @@ ends last, so that no other server takes a job that still runs here.
 
 A component that has not ended `Conductor::STOP_GRACE` (5) seconds after
 `shutdown_timeout` is abandoned: an error is logged, and `Conductor#abandoned`
-contains its name. All components share this deadline; only the heartbeat may
-need up to five seconds more. Such a `Conductor` refuses to start again.
+contains its name, as well as the name of one that had ended by itself. All
+components share this deadline; only the heartbeat may need up to five seconds
+more. Such a `Conductor` refuses to start again.
 
 The command `solid-jobs` then ends at once with status 1, after the `at_exit`
 handlers of the application. A program that runs a `Conductor` itself has to call

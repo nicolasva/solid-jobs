@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "test_helper"
+require_relative "support/cli_process"
 
 class StartupBarrierTest < Minitest::Test
   def test_releases_components_only_after_all_are_ready
@@ -66,6 +67,29 @@ class StartupBarrierTest < Minitest::Test
     assert_same barrier, barrier.abort!
     assert_same barrier, barrier.abort!
     assert_equal :boot_failed, barrier.state
+  end
+
+  # Ruby 4.0 gives one of them the number of the first thread, and a Mutex takes the two
+  # for one. In a new process: the number is higher in one that has run other tests.
+  def test_a_mutex_takes_no_other_fiber_of_a_component_for_its_first_thread
+    script = <<~RUBY
+      barrier = SolidJobs::StartupBarrier.new(1)
+      channel = barrier.channel
+      component = Ractor.new(channel) do |ready|
+        SolidJobs::StartupBarrier.boot(ready) { nil }
+        lock = Mutex.new.lock
+        Array.new(50) { Fiber.new { lock.owned? }.resume }
+      end
+      barrier.register!(component, channel)
+      barrier.run!
+      print SolidJobs::RactorSupport.value(component).count(true)
+    RUBY
+    process = CliProcess.ruby("-W0", "-I", CliProcess::LIB, "-rsolid_jobs", "-e", script).start
+    result = process.wait(timeout: 15)
+
+    assert_equal "0", result.stdout, result.stderr
+  ensure
+    process&.cleanup
   end
 
   private

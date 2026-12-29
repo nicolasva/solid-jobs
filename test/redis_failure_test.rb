@@ -119,6 +119,20 @@ class HostileCallbacksJob < CountedFailingJob
   after_final_failure { |_envelope, _error| raise NotImplementedError, "no alert" }
 end
 
+# Puts into its arguments what JSON refuses, then fails.
+class SpoilingJob < CountedFailingJob
+  SPOILS = {"number" => Float::NAN, "text" => "caf\xE9"}.freeze
+
+  def execute_task(list, what)
+    list << SPOILS.fetch(what)
+    super()
+  end
+end
+
+class AnyArgumentsJob < CountedJob
+  def execute_task(*) = super()
+end
+
 autoload :UnloadableJob, File.join(__dir__, "a_file_that_does_not_exist")
 
 # Its callbacks last until they are interrupted.
@@ -390,6 +404,51 @@ class RedisFailureTest < Minitest::Test
     assert_equal 0, runs
   end
 
+  # --- Data that ended an Engine, or that a job changes into such data --------
+
+  # Another program can have written them.
+  def test_a_failed_job_whose_retry_options_cannot_be_read_does_not_end_the_engine
+    many = push("max_failures" => "many")
+    week = push("retry_within" => "a week")
+    often = push("max_failures" => 1, "failure_count" => "often")
+    start_engine
+    wait_until { settled? }
+
+    assert_equal({processed: 0, failed: 3}, stop_engine)
+    assert_equal [many, week], ids(@direct.call("ZRANGE", DISCARDED, 0, -1))
+    assert_equal [[often, 1]], stored(RETRIES).map { |job| job.values_at("id", "failure_count") }
+    assert_equal [many, week], @log.string.scan(/cannot read the retry options of job (\S+), it is not retried/).flatten
+  end
+
+  def test_a_failed_job_that_has_spoiled_its_arguments_is_stored_as_it_was_published
+    {RETRIES => 1, DISCARDED => 0}.each do |set, max_failures|
+      published = SpoilingJob::SPOILS.keys.to_h { |what| [publish("SpoilingJob", ["a"], what, max_failures: max_failures), what] }
+      start_engine
+      wait_until { settled? }
+
+      assert_equal({processed: 0, failed: 2}, stop_engine)
+      jobs = stored(set)
+      assert_equal published, jobs.to_h { |job| [job["id"], job["arguments"].last] }
+      jobs.each do |job|
+        assert_equal [["a"], 1, "RuntimeError", "expected failure"],
+          [job["arguments"].first, *job.values_at("failure_count", "exception_type", "exception_message")]
+        refute_includes job, SolidJobs::PublicationBarrier::FIELD
+      end
+      @control.clear
+    end
+  end
+
+  # What the Engine tells the heartbeat about a job has one level more than the job. JSON
+  # writes a hundred of them.
+  def test_a_job_whose_arguments_are_nested_almost_too_deeply_runs
+    id = publish("AnyArgumentsJob", 97.times.reduce([]) { |inner, _| [inner] })
+    start_engine
+    wait_until { settled? }
+
+    assert_equal({processed: 1, failed: 0}, stop_engine)
+    assert_equal({"id" => id, "task" => "AnyArgumentsJob", "channel" => "default"}, reported_work.fetch("envelope"))
+  end
+
   # What stops an Engine is an error too. It is not one of the callback.
   def test_an_interruption_during_a_callback_gives_the_job_back
     [1, 0].each do |max_failures|
@@ -653,6 +712,21 @@ class RedisFailureTest < Minitest::Test
     )
   end
 
+  def push(fields)
+    id = SecureRandom.uuid
+    job = {"id" => id, "task" => "CountedFailingJob", "arguments" => [], "channel" => "default"}.merge(fields)
+    @direct.call("LPUSH", CHANNEL, JSON.generate(job))
+    id
+  end
+
+  def stored(set) = @direct.call("ZRANGE", set, 0, -1).map { |raw| JSON.parse(raw) }
+
+  # The last job that the Engine has told the heartbeat about.
+  def reported_work
+    message = Array.new(@heartbeat.size) { @heartbeat.pop }.reverse.find { |kind,| kind == :work }
+    JSON.parse(message.fetch(2))
+  end
+
   def raise_in_a_task(cases)
     cases.each { |what| publish("HostileJob", what) }
     start_engine
@@ -670,7 +744,9 @@ class RedisFailureTest < Minitest::Test
 
   def start_engine(quiet: false)
     @config.instrumenter = FailureProbe
-    @engine = SolidJobs::Engine.new(@config, identity: "host:1:x", processor_id: 0)
+    @heartbeat = Queue.new
+    @heartbeat.define_singleton_method(:send) { |message| push(message) }
+    @engine = SolidJobs::Engine.new(@config, identity: "host:1:x", processor_id: 0, heartbeat: @heartbeat)
     if quiet
       # Paused between the claim and the execution.
       claims = @engine.instance_variable_get(:@claims)

@@ -18,6 +18,9 @@ module SolidJobs
 
     private_constant :Unsettled, :HALT_LATER, :HALT_NOW
 
+    # The envelope of the job in progress, nil between two jobs.
+    attr_reader :job
+
     def initialize(config, identity: nil, processor_id: nil, heartbeat: nil)
       @config = config
       @claims = Claim.new(config, identity: identity, processor_id: processor_id)
@@ -82,7 +85,7 @@ module SolidJobs
 
         begin
           @state_mutex.synchronize { @busy = true }
-          envelope = claim.envelope
+          envelope = @job = claim.envelope
           register_work(claim, envelope)
           attributes = telemetry_attributes(claim)
           started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
@@ -111,6 +114,7 @@ module SolidJobs
           @state_mutex.synchronize { @busy = false }
           clear_work
         end
+        @job = nil
         break if ending?
       end
       {processed: processed, failed: failed}
@@ -157,6 +161,7 @@ module SolidJobs
           payload: envelope,
           error: error,
           telemetry_attributes: attributes,
+          published: claim.payload,
           settle: lambda do |&write|
             Thread.handle_interrupt(HALT_LATER) do
               settle(claim) do
@@ -271,15 +276,23 @@ module SolidJobs
     def register_work(claim, envelope)
       return unless @identity
 
-      work = JSON.generate(
+      work = {
         "job_id" => envelope["id"],
         "channel" => claim.channel,
         "envelope" => envelope,
         "started_at" => Time.now.to_f,
         "claim_token" => claim.claim_token,
         "attempt" => claim.attempt,
-      )
-      send_heartbeat(:work, @processor_id, work, envelope["id"])
+      }
+      send_heartbeat(:work, @processor_id, encode(work), envelope["id"])
+    end
+
+    # Ruby can read arguments that it does not write here, such as those that are
+    # nested almost too deeply: they are left out.
+    def encode(work)
+      JSON.generate(work)
+    rescue JSON::JSONError
+      JSON.generate(work.merge("envelope" => work["envelope"].slice("id", "task", "channel")))
     end
 
     def clear_work
@@ -290,6 +303,8 @@ module SolidJobs
 
     def send_heartbeat(*message)
       @heartbeat&.send(Utilities.shareable_copy(message))
+    rescue Ractor::ClosedError
+      nil # it has ended by itself: the server stops, and this Engine still settles its job
     end
 
     def report_redis(status)

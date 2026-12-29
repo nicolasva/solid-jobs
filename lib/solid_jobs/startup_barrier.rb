@@ -73,6 +73,7 @@ module SolidJobs
 
     def self.boot(channel)
       announced = false
+      RactorSupport.keep_threads_apart
       yield
       command = if channel
         start_channel = Ractor::Port.new

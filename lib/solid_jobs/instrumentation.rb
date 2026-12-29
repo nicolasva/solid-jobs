@@ -25,6 +25,7 @@ module SolidJobs
       dead: "job.dead",
       quarantined: "job.quarantined",
       promotion_blocked: "job.promotion_blocked",
+      degraded: "worker.degraded",
     }.freeze
 
     module_function

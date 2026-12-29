@@ -2,6 +2,7 @@
 
 require_relative "test_helper"
 require "logger"
+require "stringio"
 
 class LeasedJob
   include SolidJobs::Task
@@ -12,18 +13,19 @@ class LeasedJob
 end
 
 # Hands out its leases one after the other, and notes what the worker does with
-# them.
+# them. +errors+: what the next calls of a method raise.
 class LeasedBackend
   Lease = Struct.new(:id, :envelope, :reservation_id, :attempt)
 
   attr_reader :calls
 
-  def initialize(durations, refused: [])
+  def initialize(durations, refused: [], errors: {}, options: {})
     @leases = durations.map.with_index do |duration, id|
-      envelope = {"id" => id.to_s, "task" => "LeasedJob", "arguments" => [duration], "channel" => "default"}
+      envelope = {"id" => id.to_s, "task" => "LeasedJob", "arguments" => [duration], "channel" => "default", **options}
       Lease.new(id, envelope, "reservation-#{id}", 1)
     end
     @refused = refused
+    @errors = errors
     @calls = []
   end
 
@@ -31,6 +33,7 @@ class LeasedBackend
   def lease_ms = 90
 
   def claim(_channel)
+    raise_next(:claim)
     @leases.shift.tap { |lease| note(:claim, lease) if lease }
   end
 
@@ -39,15 +42,26 @@ class LeasedBackend
     raise "stale" if @refused.include?(lease.id)
   end
 
-  def ack(lease) = note(:ack, lease)
+  def ack(lease) = settle(:ack, lease)
+  def fail_job(lease) = settle(:fail, lease)
   def close = @calls << [:close]
-  def done? = @leases.empty? && @calls.count { |name,| name == :ack } == @calls.count { |name,| name == :claim }
+  def done? = @leases.empty? && @calls.count { |name,| %i[ack fail].include?(name) } == @calls.count { |name,| name == :claim }
   def extensions(id) = @calls.select { |name, lease_id| name == :extend && lease_id == id }
 
   private
 
+  def settle(name, lease)
+    note(name, lease)
+    raise_next(name)
+  end
+
   def note(name, lease)
     @calls << [name, lease.id, Thread.current]
+  end
+
+  def raise_next(name)
+    error = @errors[name]&.shift
+    raise error if error
   end
 end
 
@@ -87,15 +101,44 @@ class BackendWorkerTest < Minitest::Test
     assert_equal %i[claim close extend], backend.calls.map(&:first).uniq.sort
   end
 
+  # Because it has too much to do, because it stops, or for a reason of its own. It
+  # gives a job that it did not settle again, once its lease has ended.
+  def test_what_the_engine_refuses_does_not_end_the_worker
+    refusals = %i[overloaded shutting_down internal].map { |code| SolidJobs::Backends::SolidEngine::Error.new(code, "try later") }
+    backend = run_worker(LeasedBackend.new([0, 0], errors: {claim: refusals.dup, ack: refusals.first(1)}))
+
+    assert_equal [[:claim, 0], [:ack, 0], [:claim, 1], [:ack, 1], [:close, nil]], backend.calls.map { |name, id| [name, id] }
+    assert_equal 4, @log.string.scan("refused a request, going on: ").size, @log.string
+  end
+
+  # The name of the engine cannot be found for a while, or another program has published
+  # something else than a job.
+  def test_a_claim_that_fails_does_not_end_the_worker
+    errors = [SocketError.new("no address"), JSON::ParserError.new("not an envelope"), EncodingError.new("no text")]
+    backend = run_worker(LeasedBackend.new([0], errors: {claim: errors, ack: [SocketError.new("no address")]}))
+
+    assert_equal [[:claim, 0], [:ack, 0], [:close, nil]], backend.calls.map { |name, id| [name, id] }
+    assert_equal ["claim failed", "claim failed", "claim failed", "settlement failed"], @log.string.scan(/claim failed|settlement failed/)
+  end
+
+  def test_a_failed_job_whose_retry_options_cannot_be_read_does_not_end_the_worker
+    [{"max_failures" => "many"}, {"retry_within" => "a week"}].each do |options|
+      backend = run_worker(LeasedBackend.new(["no duration"], options: options), failed: 1)
+
+      assert_equal [[:claim, 0], [:fail, 0], [:close, nil]], backend.calls.map { |name, id| [name, id] }
+      assert_includes @log.string, "cannot read the retry options of job 0, it is not retried"
+    end
+  end
+
   private
 
-  def run_worker(backend)
+  def run_worker(backend, failed: 0)
     config = SolidJobs::Blueprint.new
-    config.logger = Logger.new(File::NULL)
+    config.logger = Logger.new(@log = StringIO.new)
     config.define_singleton_method(:build_backend) { |_name| backend }
     worker = SolidJobs::Backends::Worker.new(config: config, backend_name: :leased, channels: {"default" => 1})
     worker.run(stop: -> { backend.done? })
-    assert_equal 0, worker.failed
+    assert_equal failed, worker.failed
     backend
   end
 end

@@ -20,6 +20,20 @@ module SolidJobs
       ractor.respond_to?(:value) ? ractor.value : ractor.take
     end
 
+    # Ruby 4.0 numbers the threads and fibers of a Ractor from 1, but the number of its
+    # first thread comes from the Ractor that creates it. For a Mutex, two threads with
+    # the same number are one: it raises "deadlock; recursive locking" instead of
+    # waiting. A worker of SolidEngine ended so when it extended a lease. The first
+    # thread calls this before it starts another one: fibers use up the numbers up to
+    # its own, or a thousand if the application has already started more than that.
+    # Ruby 4.1 has corrected it (https://github.com/ruby/ruby/commit/bde63b65b7).
+    def keep_threads_apart
+      return unless RUBY_VERSION.start_with?("4.0.")
+
+      lock = Mutex.new
+      lock.synchronize { 1_000.times { break if Fiber.new { lock.owned? }.resume } }
+    end
+
     # Ends the second thread of a Ractor that has finished its work. The caller
     # sleeps meanwhile: Thread#join would wake it up at the very moment when the
     # other thread ends.

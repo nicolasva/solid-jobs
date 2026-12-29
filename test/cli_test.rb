@@ -22,6 +22,8 @@ class CLITest < Minitest::Test
       self
     end
 
+    def running? = true
+
     def next_control_signal
       raise "broken"
     end

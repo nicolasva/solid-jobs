@@ -2,6 +2,60 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.11.0] - 2026-12-29
+
+Before you upgrade, make sure that something starts `solid-jobs` again when it ends with
+status 1, such as systemd with `Restart=on-failure` and `RestartSec=5`.
+
+### Changed
+
+- **A server no longer goes on without a part that has ended by itself.** When an Engine, the
+  scheduler, the heartbeat or a worker of SolidEngine ended because of a defect, or because a
+  task had ended its thread, the server went on and still said that it was running. Without an
+  Engine, it ran nothing more. Now, this part logs an error with its name, the reason and the
+  task that it was running. The command `solid-jobs` lets the other tasks end, then ends with
+  status 1. The task comes back like one of a server that has crashed. See "When a part of a
+  server ends by itself" in `docs/reliability.md`.
+- **For a program that runs a `Conductor` itself**, `running?` becomes false as soon as a part
+  has ended by itself. The other parts still work until the program calls `stop`, so
+  `conductor.stop if conductor.running?` stops nothing in this case: call `stop` without
+  asking. `abandoned` then names this part too, and this `Conductor` refuses to start again.
+- A task that raises `Interrupt` or another signal itself now fails, as with any other error.
+  With SolidEngine and `execution_mode = :thread`, it still ends its worker, and now the server.
+
+### Added
+
+- The event `worker.degraded`, which a part of the server emits when it ends by itself.
+
+### Fixed
+
+- **On Ruby 4.0, a wrong "deadlock; recursive locking".** Because of a defect of Ruby, a `Mutex`
+  could take another thread of an Engine for its first one, and raise this error instead of
+  waiting. A worker of SolidEngine ended so when a task ended while its lease was being extended,
+  every ten seconds by default, and the server went on without it. And a task that shares a
+  `Mutex` with threads that it starts could fail, once in each Engine.
+
+These also ended an Engine or a worker of SolidEngine, and no longer do:
+
+- **SolidEngine refuses a request**, for example because it has too much to do or because it
+  stops, its host name cannot be found for a while, or it delivers something that another
+  program has published and that is not a task. The worker logs a warning and goes on.
+- **A task whose retry options cannot be read**, because another program has written them. It is
+  discarded when it fails, with a warning. A `failure_count` that cannot be read counts as zero.
+- A task that has put into its own arguments what JSON refuses, such as `Float::NAN` or bytes
+  that are no text, and then fails. It is stored with the arguments that it was published with.
+- A task whose arguments are nested 98 levels deep.
+- The end of the heartbeat: each Engine ended at its next task.
+
+With `execution_mode = :thread`, a worker that had ended with an `Interrupt` cut the stop of the
+server. And when the application itself stops the server that its `:startup` hook has received,
+the command `solid-jobs` now ends. It stayed, without a server.
+
+### Known limit
+
+- A task that ends its server each time, for example with `Thread.exit` or because it takes all
+  the memory, comes back at each start. `docs/reliability.md` tells how to take it out.
+
 ## [0.10.3] - 2026-12-28
 
 Upgrade if your servers run on Ruby 3 and your jobs load libraries or use Ractors.

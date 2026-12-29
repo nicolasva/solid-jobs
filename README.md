@@ -102,6 +102,11 @@ bundle exec solid-jobs --require ./config/environment \
 1 if it could not start or if a part of it did not stop. `--environment production`
 sets `RAILS_ENV` and `RACK_ENV` before the application is loaded.
 
+Run it under a supervisor that starts it again after a failure, such as systemd with
+`Restart=on-failure` and `RestartSec=5`. When a part of it ends by itself, for example
+an Engine, it lets the other jobs end, then stops with status 1. See "When a part of a
+server ends by itself" in [docs/reliability.md](docs/reliability.md).
+
 Prefer Ruby 4.0.7 or later: on 3.3 and 3.4, a job that starts threads or waits for
 the network can freeze its Engine, or the whole server. See "Ruby versions and
 Ractors" in [docs/reliability.md](docs/reliability.md).
@@ -178,7 +183,8 @@ capped exponential backoff with equal jitter. If `after_final_failure` raises, t
 error is logged and the task is discarded as usual.
 
 Whatever a task raises only makes this task fail, also `NotImplementedError`, an
-endless recursion or `exit`.
+endless recursion or `exit`. Do not call `Thread.exit` in a task: it ends its Engine,
+and with it the server.
 
 Both blocks run in a Ractor, like the task itself. They can use their parameters,
 frozen constants and the methods of the class, but no local variable whose value can
@@ -505,6 +511,8 @@ The scheduler also emits `job.quarantined` (`quarantine_id`, `reason`,
 `source`) and, for held due jobs, `job.promotion_blocked` (`backend`, `source`,
 `due_at`). Both carry the usual `job_id`, `queue` and `job_class` when they can
 be read.
+When a part of a server ends by itself, it emits `worker.degraded` (`component`,
+`error_class`, `error_message`, and the identifiers of the job that it was running).
 They carry correlation identifiers and structured errors, but never task
 arguments, business payloads, secrets, or textual logs. `node_id` is shared by
 all Ractors in a conductor; `ractor_id` and `worker_id` are integer processor

@@ -4,12 +4,14 @@ require "json"
 
 module SolidJobs
   class FailurePolicy < Service::Base
+    # What #call writes into the envelope.
+    OUTCOME = %w[channel exception_message exception_type first_failed_ms last_failed_ms failure_count].freeze
 
     def call
       payload = @payload.dup
       now = Time.now
       now_ms = Utilities.realtime_milliseconds
-      failure_count = Integer(payload.fetch("failure_count", 0)) + 1
+      failure_count = Integer(payload["failure_count"], exception: false).to_i + 1
       payload["exception_message"] = Utilities.readable_text(Utilities.error_message(@error))
       payload["exception_type"] = @error.class.name
       payload["first_failed_ms"] ||= now_ms
@@ -26,11 +28,8 @@ module SolidJobs
         return archive(payload, now.to_f) if decision == :archive
 
         next_attempt = now.to_f + (decision || retry_delay(failure_count))
-        write do
-          Utilities.idempotent_call(
-            @config.redis_pool, "ZADD", Keyspace::RETRIES, next_attempt, JSON.generate(payload),
-          )
-        end
+        member = encode(payload)
+        write { Utilities.idempotent_call(@config.redis_pool, "ZADD", Keyspace::RETRIES, next_attempt, member) }
         Instrumentation.emit(
           @config,
           :retry_scheduled,
@@ -70,6 +69,11 @@ module SolidJobs
         maximum = Integer(payload.fetch("max_failures", 0))
         failure_count <= maximum
       end
+    rescue ArgumentError, TypeError, RangeError => error # another program has written them
+      @config.logger.warn(
+        "SolidJobs cannot read the retry options of job #{payload["id"]}, it is not retried: #{error.message}",
+      )
+      false
     end
 
     def retry_delay(failure_count)
@@ -115,10 +119,21 @@ module SolidJobs
       nil
     end
 
+    # The code of the application can have put into the envelope what JSON refuses,
+    # such as bytes that are no text. The job is then stored as it was published.
+    def encode(payload)
+      JSON.generate(payload)
+    rescue JSON::JSONError, EncodingError
+      raise unless @published
+
+      JSON.generate(PublicationBarrier.strip(JSON.parse(@published)).merge(payload.slice(*OUTCOME)))
+    end
+
     def archive(payload, timestamp)
+      member = encode(payload)
       result = write do
         @config.redis_pool.pipelined do |pipeline|
-          Utilities.idempotent_call(pipeline, "ZADD", Keyspace::DISCARDED, timestamp, JSON.generate(payload))
+          Utilities.idempotent_call(pipeline, "ZADD", Keyspace::DISCARDED, timestamp, member)
           Utilities.idempotent_call(
             pipeline,
             "ZREMRANGEBYSCORE",

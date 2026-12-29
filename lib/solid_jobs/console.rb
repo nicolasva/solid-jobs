@@ -29,15 +29,18 @@ module SolidJobs
       ensure
         @server.stop
       end
-      abandoned? ? 1 : 0
+      return 0 unless abandoned?
+
+      SolidJobs.config.logger.error("SolidJobs ends with status 1 because of #{@server.abandoned.join(", ")}")
+      1
     ensure
       handlers&.each { |signal, handler| Signal.trap(signal, handler) }
       read_io&.close
       write_io&.close
     end
 
-    # Has a part of the server not ended? Ruby then waits for it before the
-    # process ends, perhaps for ever.
+    # Has a part of the server not ended, or ended by itself? Ruby waits for the
+    # first kind before the process ends, perhaps for ever.
     def abandoned?
       !@server.nil? && @server.abandoned.any?
     end
@@ -113,8 +116,11 @@ module SolidJobs
       end
     end
 
+    # Until a signal, or until the server no longer runs. The application has then
+    # stopped it, or a part of it has ended by itself. The server cannot replace this
+    # part: the process ends, and its supervisor starts another one.
     def wait_for_shutdown(server, read_io)
-      loop do
+      while server.running?
         if IO.select([read_io], nil, nil, 0.5)
           signal = read_io.gets&.strip
           return if handle_signal(server, signal)
