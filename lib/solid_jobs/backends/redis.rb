@@ -72,6 +72,7 @@ module SolidJobs
       def claimer(channel)
         @claimers[channel.to_s] ||= begin
           scoped = Blueprint.new(redis: @config.redis_config, concurrency: 1, channels: [channel.to_s])
+          scoped.max_crashes = nil # this program has no beat: it looks dead while it works
           [scoped, Claim.new(scoped, identity: @config.identity, processor_id: "backend-#{channel}")]
         end
         @claimers[channel.to_s].last

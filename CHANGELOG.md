@@ -2,6 +2,35 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.12.0] - 2026-12-29
+
+Before you upgrade, if the Redis user of your servers is restricted: allow it the new keys
+`solid_jobs:crashes:*`. If its commands are allowed one by one, it also needs `HGETALL`, `HLEN`,
+`HVALS`, `HEXISTS` and `PEXPIRE`: without them, the tasks of crashed servers do not come back.
+
+### Added
+
+- **A task that ends its server each time no longer comes back for ever.** A task that took all
+  the memory, or that made Ruby crash, ended one server after the other, and the long tasks that
+  ran next to it never ended. In Redis, it now comes back `config.max_crashes` times, 3 by
+  default, then goes to the discarded tasks, with the reason and the number of its crashes.
+  `config.max_crashes = nil` keeps the former behavior.
+  - The crashes are counted in Redis, once each, in the script that gives the task back. A
+    restart of all the servers does not reset them.
+  - The other tasks do not pay for it. A task is only discarded if it was running alone at its
+    last crash: from its third one on, if others were running too, the server runs it alone.
+  - A stop is no crash, even if the process is killed before its tasks have ended. A server that
+    was only cut off from Redis withdraws the crash.
+  - See "When a task ends its server each time" in `docs/reliability.md`, also for what cannot be
+    told from a crash, and for SolidEngine, which counts by itself.
+- The event `job.crashed`, for each crash of a task in Redis. `job.dead` also comes for a task that
+  is discarded because of them. `after_final_failure` is not called in this case.
+
+### Changed
+
+- The next task of a server can wait: while a task that may have ended several servers has to run
+  alone, for 60 seconds or, after more crashes, longer. A warning in the log names it.
+
 ## [0.11.0] - 2026-12-29
 
 Before you upgrade, make sure that something starts `solid-jobs` again when it ends with

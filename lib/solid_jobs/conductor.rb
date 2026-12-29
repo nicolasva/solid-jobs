@@ -102,7 +102,7 @@ module SolidJobs
       connect_without_threads
       refuse_channels_of_another_redis
       snapshot = Utilities.shareable_copy(
-        config.ractor_snapshot.merge(started_at: @started_at),
+        config.ractor_snapshot.merge(started_at: @started_at, mixed: config.engine_channel_entries.any?),
       )
       Recovery.call(config: config, starting: true)
       barrier = StartupBarrier.new(config.concurrency + 2)
@@ -154,6 +154,7 @@ module SolidJobs
                 identity: settings.fetch(:identity),
                 processor_id: id,
                 heartbeat: heartbeat_port,
+                mixed: settings.fetch(:mixed),
               )
               local_config.redis_pool.call("PING")
             end
@@ -242,6 +243,8 @@ module SolidJobs
       @backend_stop = true
       @orders.give(:stop)
       deadline = monotonic_time + config.shutdown_timeout + @stop_grace
+      ended_before = @orders.take_alarms
+      announce_stop(ended_before) if @heartbeat
       # First those that can be threads of this Ractor. Before Ruby 4.0, a job in one of
       # them must not wait for a Ractor while this thread does, see Orders.
       backend_results = stop_backend_workers(deadline)
@@ -255,10 +258,17 @@ module SolidJobs
       @scheduler = nil
       @heartbeat = nil
       @started = false
-      ended_before = @orders.take_alarms
+      ended_before |= @orders.take_alarms
       @orders.close if abandoned.empty?
       @abandoned |= ended_before
       results
+    end
+
+    # See Claim::STOPPING.
+    def announce_stop(ended)
+      Claim.stopping(config, identity, ended.filter_map { |name| name[/\Aprocessor (\d+)\z/, 1] })
+    rescue SolidRedis::Error => error
+      config.logger.warn("SolidJobs could not tell Redis that this server stops: #{error.class}: #{error.message}")
     end
 
     def stop_heartbeat(deadline)

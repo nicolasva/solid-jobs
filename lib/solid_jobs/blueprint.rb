@@ -15,7 +15,7 @@ module SolidJobs
       :on_complex_arguments, :poll_interval_average, :shutdown_timeout,
       :reliable_fetch, :retry_base_delay, :retry_max_delay, :instrumenter,
       :backend, :url
-    attr_reader :default_task_options, :error_handlers, :execute_interceptors,
+    attr_reader :max_crashes, :default_task_options, :error_handlers, :execute_interceptors,
       :publish_interceptors, :redis_config, :identity
 
     def initialize(redis: nil, concurrency: 5, channels: ["default"])
@@ -34,6 +34,7 @@ module SolidJobs
       @reliable_fetch = true
       @retry_base_delay = 15.0
       @retry_max_delay = 3_600.0
+      @max_crashes = 3
       @discarded_limit = 10_000
       @discarded_retention = 180 * 24 * 60 * 60
       @logger = Logger.new($stdout)
@@ -205,6 +206,16 @@ module SolidJobs
       @channel_order = mode
     end
 
+    # How many times a job comes back after its server has ended while it was
+    # running. After one more, it goes to the discarded tasks. nil: each time.
+    def max_crashes=(number)
+      unless number.nil? || (number.is_a?(Integer) && !number.negative?)
+        raise ArgumentError, "max_crashes must be nil or an Integer that is not negative"
+      end
+
+      @max_crashes = number
+    end
+
     def prioritized?
       channel_order == :priority
     end
@@ -260,6 +271,7 @@ module SolidJobs
         on_complex_arguments: on_complex_arguments,
         poll_interval_average: poll_interval_average,
         shutdown_timeout: shutdown_timeout,
+        max_crashes: max_crashes,
         discarded_limit: discarded_limit,
         discarded_retention: discarded_retention,
         retry_base_delay: retry_base_delay,
@@ -289,6 +301,7 @@ module SolidJobs
       config.on_complex_arguments = snapshot.fetch(:on_complex_arguments)
       config.poll_interval_average = snapshot.fetch(:poll_interval_average)
       config.shutdown_timeout = snapshot.fetch(:shutdown_timeout)
+      config.max_crashes = snapshot.fetch(:max_crashes)
       config.discarded_limit = snapshot.fetch(:discarded_limit)
       config.discarded_retention = snapshot.fetch(:discarded_retention)
       config.retry_base_delay = snapshot.fetch(:retry_base_delay)

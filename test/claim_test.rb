@@ -193,6 +193,20 @@ class ClaimTest < Minitest::Test
   end
 
   # A program that uses the backend without an Engine can ask too early.
+  # The scripts look at the text of a claim first. Another program can write it
+  # with other spaces.
+  def test_a_claim_is_found_whatever_its_spaces
+    %i[complete requeue].each do |settle|
+      push(job("job"))
+      claim = SolidJobs::Claim.new(@config, identity: "host:1:spaces", processor_id: 0).next
+      metadata = JSON.parse(redis("HGET", claim.claims_key, "0"))
+      redis("HSET", claim.claims_key, "0", JSON.generate(metadata, space: " "))
+
+      assert claim.public_send(settle)
+      assert_empty redis("KEYS", "solid_jobs:node:*")
+    end
+  end
+
   def test_the_redis_backend_gives_no_second_job_before_the_end_of_the_first
     push(job("first"), job("second"))
     backend = SolidJobs::Backends::Redis.new(config: @config)
@@ -308,7 +322,7 @@ class ClaimTest < Minitest::Test
   def late_reservation
     redis(
       "EVAL", SolidJobs::Claim::RESERVE, 4, CHANNEL, CLAIMED, CLAIMS, SolidJobs::Keyspace::ATTEMPTS,
-      "late-token", "host:1:x", 0, Time.now.to_f, SolidJobs::Keyspace::PUBLICATION_PREFIX,
+      "late-token", "host:1:x", 0, Time.now.to_f, SolidJobs::Keyspace::PUBLICATION_PREFIX, 3,
     )
   end
 

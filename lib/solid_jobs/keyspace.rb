@@ -11,6 +11,7 @@ module SolidJobs
     NODES = "#{PREFIX}:nodes".freeze
     ATTEMPTS = "#{PREFIX}:attempts".freeze
     PUBLICATION_PREFIX = "#{PREFIX}:publication:".freeze
+    CRASHES_PREFIX = "#{PREFIX}:crashes:".freeze
     PROCESSED = "#{PREFIX}:metrics:processed".freeze
     FAILED = "#{PREFIX}:metrics:failed".freeze
     QUARANTINE_RAW = "#{PREFIX}:quarantine:raw".freeze
@@ -37,6 +38,11 @@ module SolidJobs
 
     def node_signals(identity)
       "#{node(identity)}:signals"
+    end
+
+    # The servers that have ended while this job was running, see Recovery.
+    def crashes(job_id)
+      "#{CRASHES_PREFIX}#{job_id}"
     end
 
     def claims(identity)

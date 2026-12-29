@@ -3,6 +3,7 @@
 require "test_helper"
 require "tmpdir"
 require_relative "support/cli_process"
+require_relative "support/redis_test_server"
 require_relative "support/solid_engine_socket"
 
 ENV["SOLID_JOBS_TEST_OUT"] ||= File.join(Dir.tmpdir, "solid-jobs-out-#{Process.pid}.txt")
@@ -166,6 +167,37 @@ class SolidEngineBackendTest < Minitest::Test
     assert_equal values.size, config.backend_adapter(:engine).stats[:completed]
   ensure
     FileUtils.rm_f(out) if out
+    SolidJobs.reset!
+  end
+
+  class ClaimReader
+    include SolidJobs::Task
+    FOUND = "solid-jobs:test:claims"
+
+    def execute_task
+      redis = SolidJobs.config.redis_pool
+      redis.call("RPUSH", FOUND, *redis.call("KEYS", "solid_jobs:node:*:claims").flat_map { |key| redis.call("HVALS", key) })
+    end
+  end
+
+  # A job of SolidEngine can end this server too, see Claim::DOUBT.
+  def test_the_claims_in_redis_say_that_their_server_also_works_for_solid_engine
+    config = SolidJobs::Blueprint.new(redis: RedisTestServer.config, channels: %w[default bulk], concurrency: 1)
+    config.logger = Logger.new(File::NULL)
+    config.backends = {engine: {adapter: :solid_engine, url: "unix://#{@sock}"}}
+    config.channel_backends = {"bulk" => :engine}
+    config.max_crashes = 5
+    config.redis_pool.call("FLUSHDB")
+    SolidJobs.testing!(:disable)
+    SolidJobs.use_config(config)
+    ClaimReader.enqueue
+    conductor = SolidJobs::Conductor.new(config: config).start
+
+    claim = Timeout.timeout(10) { sleep 0.05 until (found = config.redis_pool.call("LPOP", ClaimReader::FOUND)); found }
+
+    assert_equal [7, 5], JSON.parse(claim).values_at("doubt", "max_crashes")
+  ensure
+    conductor&.stop
     SolidJobs.reset!
   end
 

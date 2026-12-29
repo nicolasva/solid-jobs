@@ -13,7 +13,8 @@ CLAIMED ---- fenced completion ----> removed
   +---- graceful timeout -----> READY
   +---- node crash -----------> claim retained
                                   |
-                                  +---- recovery ----> READY
+                                  +---- recovery ----> READY, or DISCARDED after
+                                                       too many crashes
 ```
 
 Ready tasks live in `solid_jobs:channel:<name>`. Each executor owns at most one
@@ -71,9 +72,7 @@ effects require application-level idempotency.
 Known gaps, which older versions have as well, to be closed by later versions:
 
 - a catalog `requeue` of a task that has moved meanwhile, or whose publication
-  gets no reply, can leave the task twice (R03a);
-- a task that ends its server each time comes back without a limit. See "When a part of a
-  server ends by itself" for those that do, and for how to take one out.
+  gets no reply, can leave the task twice (R03a).
 
 An Engine only reads the Redis of `config.redis`. A server therefore refuses to
 start when one of its channels is in another one (B01, since 0.8.0): its tasks
@@ -167,8 +166,7 @@ Up to 0.10.3, the server went on with the parts that were left and still said th
 running. Without an Engine, it ran nothing more. Once the heartbeat had ended, each Engine
 ended at its next task.
 
-**A task that ends its server each time** comes back at each start. Almost nothing that a
-task does ends its Engine, but these do:
+**Almost nothing that a task does ends its Engine**, but these do:
 
 - it calls `Thread.exit`;
 - with `execution_mode = :thread`, it raises `Interrupt` or another `SignalException` itself.
@@ -178,14 +176,94 @@ task does ends its Engine, but these do:
   write, such as `1e400`;
 - it takes all the memory, or makes Ruby itself crash. The whole process ends at once.
 
-The log names the task, except in the last case. This takes it out:
+The log names the task, except in the last case. If it does this each time, it goes to the
+discarded tasks, as follows.
+
+## When a task ends its server each time
+
+A task can take all the memory, or make Ruby itself crash. Its server ends, another one takes
+the task back, and it happens again. Up to 0.11.0, this had no limit, and a long task that ran
+next to it could never end. Since 0.12.0, a task in Redis comes back `max_crashes` times, 3 by
+default. After one crash more, it goes to the discarded tasks.
 
 ```ruby
-channel = SolidJobs::Channel.new("default").pause
-# Start a server: it gives the task back to its channel, and leaves it there.
-channel.find { |task| task.id == "7ec33ed5-1b77-4bde-8960-bd77231f10ef" }&.remove
-channel.resume
+SolidJobs.configure do |config|
+  config.max_crashes = 3 # nil: it comes back each time, as up to 0.11.0
+end
 ```
+
+**A crash is the end of a server, or of one of its Engines, while it was running the task.** A
+server that ends so cannot say it. The one that takes the task back counts the crash, in the
+same script that moves the task:
+
+- The crashes of a task are in `solid_jobs:crashes:<id>`, one field for each, with the claim
+  token as its name. A call that is sent again, or two servers that take back the same task,
+  count one crash. A restart of all the servers changes nothing.
+- Redis forgets them 72 hours after the last one, and when the task is discarded.
+- The limit is the one of the server that ran the task. It is in the claim.
+
+**A task is only discarded if it was running alone at its last crash.** Redis does not know
+which of the tasks in progress has ended the server. Once a task has reached the limit, and
+others were running at one of its crashes, it runs alone the next time:
+
+- The server that finds it takes no other task, gives those that it already runs 60 seconds to
+  end, then runs it. The log says `lets job … run alone`.
+- If it ends well, that was all. If its server ends, it is discarded.
+- After 60 seconds, the other Engines go on. If the server ends later than that, next to other
+  tasks, nothing is decided, and the task is alone for twice as long the next time, up to 68
+  hours.
+- Two such tasks never run together on a server: the second one goes behind the others of its
+  channel. The other servers go on as usual.
+
+So the tasks that ran next to the guilty one are not discarded with it. They run alone once,
+and end.
+
+**What is not counted**
+
+| What has happened | What becomes of the task |
+|---|---|
+| The server was told to stop, then its process was killed before the task had ended | It comes back. The server had marked its claims (`stopping`) |
+| Another Engine has ended by itself, and the server stops because of that | It comes back. Only the task of that Engine counts, as if it were alone |
+| A start has failed after the task had begun | It comes back |
+| The task was only reserved, behind another one (`--prefetch` of Node.js) | It comes back |
+| The server was cut off from Redis or suspended, and goes on | The crash counts when another server takes the task back. Once this server ends its run, it withdraws the crash |
+| A program takes tasks itself, with `backend.claim` | It comes back. Such a program has no beat, and looks dead while it works |
+
+**What Redis cannot tell from a crash of the task.** These count for the tasks in progress. A
+task of which this is the last crash, and which was alone, is discarded by mistake. Its data are
+kept: publish it again.
+
+| What has happened | Remark |
+|---|---|
+| The host is lost, somebody sends `SIGKILL`, or the system ends the server because another process takes the memory | A long task needs four of them within 72 hours of each other |
+| A server ends again and again for a reason of its own, for example a faulty release | Repair it, then publish the tasks again. `max_crashes = nil` avoids it, but then nothing is counted at all |
+| An earlier task has left a thread or memory behind, and this ends the server | The tasks in progress pay for it |
+| The server was told to stop while Redis did not answer | It cannot mark its claims. The log says `could not tell Redis that this server stops` |
+| The server has taken the task in the very moment of the stop | The mark can come too early |
+| The server is cut off from Redis for more than 60 seconds while it runs, alone, a task that has already reached the limit | The task is discarded although it goes on. Its completion is then refused, and logged |
+| Redis starts again on an old copy | The crashes since then are forgotten, like everything else |
+
+**What is kept.** The task is in `SolidJobs::DiscardedTasks` as it was published, with
+`exception_type` (`SolidJobs::TooManyCrashes`), `exception_message` and `crash_count`. `requeue`
+publishes it again, and its count starts at zero. An error in the log names it.
+`after_final_failure` is not called: the code of the application may be what ends the servers.
+
+**The events.** `job.crashed` comes for each crash, with `crashes`, `max_crashes`,
+`jobs_in_progress` (how many tasks may have been the cause) and `abandoned`. `node_id` is the
+server that has ended, `reservation_id` and `attempt` are those of the claim. Then comes
+`job.recovered`, or `job.dead` with `error_class` and `error_message`.
+
+**With SolidEngine**, the engine counts, and differently. Each claim is an attempt, whether it
+ends with a failure or with a crash, and a task is dead after `max_failures + 1` attempts, 26 by
+default. The engine does not know which task was the cause: a crash costs an attempt to all the
+tasks that the server had claimed. With `max_failures: 0`, the first crash ends them all. It
+emits no `job.dead` in these cases. On a server that runs tasks of both, one of SolidEngine may
+have ended it: a task in Redis needs seven crashes more to be discarded.
+
+**Several versions at the same time.** They understand each other. Servers up to 0.11.0 count
+nothing and let no task run alone, so the limit only has its full effect once all servers have
+0.12.0. And when an old server takes back a part of the tasks of a new one that has crashed, the
+others look as if they had been alone.
 
 ## When the reply of Redis is lost
 
@@ -357,7 +435,9 @@ again after 30 seconds, so the held tasks leave their set once the ACL is
 corrected. A server that starts makes the same comparison: without an answer it
 starts, with this warning. A user whose commands are allowed one by one also
 needs `PTTL` and `LLEN`: without them, the tasks of crashed servers do not come
-back, and the log names the command.
+back, and the log names the command. Since 0.12.0, this also holds for `HGETALL`,
+`HLEN`, `HVALS`, `HEXISTS` and `PEXPIRE`, and the key family `solid_jobs:crashes:*` is
+new. Without it, the tasks come back and no crash is counted: a warning says so.
 
 **Rolling upgrades.** A 0.6.0 scheduler still removes due entries before
 publishing them. Both versions can run side by side: when a 0.6.0 node wins a

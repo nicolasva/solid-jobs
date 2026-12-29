@@ -21,8 +21,9 @@ class WarmPoolTest < Minitest::Test
         out: File::NULL, err: File::NULL
       )
       path = format(SolidJobsGenericExecutor::SOCKET_PATH, WORKER_ID)
-      200.times { break if File.socket?(path); sleep 0.05 }
-      raise "warm worker did not start" unless File.socket?(path)
+      # The file is there a moment before the worker listens to it.
+      200.times { break if listening?(path); sleep 0.05 }
+      raise "warm worker did not start" unless listening?(path)
 
       Minitest.after_run do
         Process.kill("TERM", pid)
@@ -30,6 +31,13 @@ class WarmPoolTest < Minitest::Test
       end
       pid
     end
+  end
+
+  def self.listening?(path)
+    UNIXSocket.new(path).close
+    true
+  rescue Errno::ENOENT, Errno::ECONNREFUSED
+    false
   end
 
   def setup

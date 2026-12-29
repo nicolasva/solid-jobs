@@ -21,9 +21,9 @@ module SolidJobs
     # The envelope of the job in progress, nil between two jobs.
     attr_reader :job
 
-    def initialize(config, identity: nil, processor_id: nil, heartbeat: nil)
+    def initialize(config, identity: nil, processor_id: nil, heartbeat: nil, mixed: false)
       @config = config
-      @claims = Claim.new(config, identity: identity, processor_id: processor_id)
+      @claims = Claim.new(config, identity: identity, processor_id: processor_id, mixed: mixed)
       @executor = Executor.new(redis_config: config.redis_config, config: config)
       @identity = identity
       @processor_id = processor_id
@@ -225,6 +225,7 @@ module SolidJobs
         @config.logger.warn(
           "Claim fencing rejected stale completion: #{claim.claim_token}",
         )
+        withdraw_crash(claim)
       end
       if completed
         announce { Instrumentation.emit(@config, :acknowledged, claim.envelope, **telemetry_attributes(claim)) }
@@ -240,10 +241,17 @@ module SolidJobs
         @config.logger.warn(
           "Claim fencing rejected stale requeue: #{claim.claim_token}",
         )
+        withdraw_crash(claim)
       end
       requeued
     rescue Unsettled
       false
+    end
+
+    def withdraw_crash(claim)
+      claim.withdraw_crash
+    rescue *REDIS_FAILURES
+      nil # it counts then, as long as Recovery::MEMORY_MS
     end
 
     # With reliable_fetch = false, Redis knows nothing of the claim: a second

@@ -89,7 +89,7 @@ The persisted envelope is specific to SolidJobs:
 
 All internal Redis keys use the `solid_jobs:` namespace. Ready work is stored
 under `solid_jobs:channel:<name>`; planned, retrying, discarded, node, claim,
-attempt, and metric data use separate namespaced keys.
+attempt, crash, and metric data use separate namespaced keys.
 
 Run executors:
 
@@ -119,6 +119,7 @@ SolidJobs.configure do |config|
   config.channel_order = :weighted
   config.concurrency = 8
   config.shutdown_timeout = 25
+  config.max_crashes = 3
   config.default_task_options = {
     channel: "default",
     max_failures: 25,
@@ -129,6 +130,9 @@ end
 `channel_order` accepts `:weighted` for bounded weighted round-robin,
 `:priority` for declaration-order priority, and `:shuffle` for random
 selection from the weighted channel list.
+
+`max_crashes` is how many times a task comes back after its server has crashed while
+running it, 3 by default. See "Tasks that end their server" below.
 
 ## Interceptors
 
@@ -190,6 +194,24 @@ Both blocks run in a Ractor, like the task itself. They can use their parameters
 frozen constants and the methods of the class, but no local variable whose value can
 change: SolidJobs then logs a warning when it loads the class, and only the workers of
 SolidEngine with `execution_mode = :thread` use the block.
+
+### Tasks that end their server
+
+A task that takes all the memory, or that makes Ruby crash, ends its server each time that it
+runs. It comes back `config.max_crashes` times, 3 by default, then goes to the discarded tasks.
+The tasks that were running next to it do not pay for it: a task is only discarded if it was
+running alone at its last crash. A stop, also one that is too slow, is no crash.
+
+```ruby
+SolidJobs::DiscardedTasks.new.locate("7ec33ed5-1b77-4bde-8960-bd77231f10ef").each do |task|
+  task.envelope["exception_message"] # "its server has ended 4 times while it was running"
+  task.requeue                       # its crashes are forgotten
+end
+```
+
+With `nil`, a task comes back each time, as up to 0.11.0. "When a task ends its server each time"
+in [docs/reliability.md](docs/reliability.md) says what counts as a crash, what cannot be told
+from one, and how SolidEngine counts.
 
 ### Quarantined tasks
 
@@ -327,6 +349,7 @@ Guarantees are not hidden. Operations a backend cannot honor raise
 |---|---|---|
 | At-least-once, claim/ack, retries, scheduling | yes | yes |
 | Crash recovery | yes (node heartbeat scan) | yes (server-side lease expiry) |
+| Limit of the crashes | `max_crashes`, only for the task that ends its server | `max_failures + 1` attempts, crashes and failures together |
 | Deduplication by job id | no | yes (`push` of an existing id is idempotent) |
 | Fencing tokens, lease extension | claim-token check only | yes (stale `ack`/`nack` is rejected) |
 | `get_job` by id, `cancel` | no | yes |
@@ -408,6 +431,8 @@ Guarantees (verified by `test/solid_engine_reliability_test.rb`, which uses real
   `data_dir`, confirmed jobs survive a SIGKILL of the server. The 60 s
   retention of completed jobs is not a persistence guarantee.
 - **Recovery delay** is roughly `lease_ms` (default 30 s) after a worker crash.
+- **Each crash costs an attempt** to every task that the process had claimed. With
+  `max_failures: 0`, the first one ends them all.
 
 ### Limits of this release
 
@@ -502,7 +527,8 @@ interruptions still propagate, so shutdown can end a slow instrumenter.
 
 SolidJobs emits the v1 lifecycle events `job.enqueued`, `job.journaled`,
 `job.reserved`, `job.started`, `job.completed`, `job.failed`,
-`job.retry_scheduled`, `job.dead`, `job.acknowledged`, and `job.recovered`.
+`job.retry_scheduled`, `job.dead`, `job.acknowledged`, `job.crashed` and
+`job.recovered`.
 Ready jobs are not reservable until `job.enqueued` and `job.journaled` have
 been emitted; an expiring Redis publication barrier preserves this order
 without stranding work if a publisher exits or cannot confirm the publication.
@@ -513,6 +539,9 @@ The scheduler also emits `job.quarantined` (`quarantine_id`, `reason`,
 be read.
 When a part of a server ends by itself, it emits `worker.degraded` (`component`,
 `error_class`, `error_message`, and the identifiers of the job that it was running).
+The server that takes back a job whose server has crashed emits `job.crashed` (`crashes`,
+`max_crashes`, `jobs_in_progress`, `abandoned`, with the `node_id` and the `reservation_id`
+of the crash), then `job.recovered` or `job.dead`.
 They carry correlation identifiers and structured errors, but never task
 arguments, business payloads, secrets, or textual logs. `node_id` is shared by
 all Ractors in a conductor; `ractor_id` and `worker_id` are integer processor

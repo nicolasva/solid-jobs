@@ -244,11 +244,13 @@ class InstrumentationTest < Minitest::Test
         raise SolidRedis::ConnectionError, "recovery unavailable"
       end
     end
-    config = Struct.new(:redis_pool, :instrumenter, :identity, :logger).new(
+    config = Struct.new(:redis_pool, :instrumenter, :identity, :logger, :discarded_retention, :discarded_limit).new(
       redis_pool,
       recorder,
       "local:123:producer",
       Logger.new(StringIO.new),
+      60,
+      10,
     )
 
     assert_raises(SolidRedis::ConnectionError) do
