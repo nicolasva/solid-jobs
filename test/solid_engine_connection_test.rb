@@ -164,18 +164,20 @@ class SolidEngineConnectionTest < Minitest::Test
     assert_equal 5, @server.connections
   end
 
-  # An error reply is complete: the connection is as good as before.
-  # Another program can have published it. The worker takes the next one.
-  def test_a_claim_refuses_a_payload_that_is_not_an_envelope
+  # Another program can have published it. The worker ends its lease, and the engine
+  # keeps it as dead.
+  def test_a_claim_shows_a_payload_that_is_not_an_envelope
     ['["a list"]', "12", "null", "no JSON"].each do |payload|
       claimed = [1, *Array.new(16, 0), 1, 1, 0, 1, payload.bytesize].pack("C17Q<3L<2") + payload
       @server.answer_next { |type, id| FakeServer.frame(type | Engine::RESPONSE_BIT, id, claimed) }
 
-      assert_raises(JSON::ParserError, payload) { @engine.claim }
+      lease = @engine.claim
+      assert_equal [nil, payload, 1], [lease.envelope, lease.payload, lease.reservation_id]
     end
     assert_equal 1, @server.connections
   end
 
+  # An error reply is complete: the connection is as good as before.
   def test_an_error_reply_keeps_the_connection
     message = "no such job".b
     @server.answer_next { |_type, id| FakeServer.frame(Engine::ERROR, id, [2, message.bytesize].pack("S<L<") + message) }

@@ -281,7 +281,8 @@ SolidJobs.configure do |config|
   config.backends = {
     redis:  {adapter: :solid_redis},         # the Redis of config.redis
     engine: {adapter: :solid_engine, url: "unix:///var/run/solidengine.sock"},
-    # TCP also works: "tcp://127.0.0.1:7777"
+    # TCP also works: url: "tcp://127.0.0.1:7777", auth_token: ENV["SOLID_ENGINE_AUTH_TOKEN"]
+    # Other options: lease_ms: 30_000, timeout: 5.0 (seconds for a whole request)
   }
 
   # Per-channel routing: run both engines side by side and migrate gradually.
@@ -414,18 +415,47 @@ by the backend choice.
 ### Reliability of the SolidEngine backend
 
 Guarantees (verified by `test/solid_engine_reliability_test.rb`, which uses real
-`solid-engine-server` and worker processes):
+`solid-engine-server` and worker processes, and by `test/solid_engine_worker_test.rb`,
+whose engine gives wrong answers on demand):
 
 - **At-least-once.** A task is acknowledged only after it succeeds. A worker that
   dies (SIGKILL) mid-job loses its lease; the job is claimed again after
   `lease_ms` and may run more than once. Exactly-once is **not** provided.
 - **Fencing.** A late ACK from a reservation that was reclaimed is rejected
   (`stale_reservation`) and ignored by the worker.
-- **Connection errors.** An error while claiming or settling does not stop the
-  worker; an unsettled job is redelivered once its lease expires.
-- **Clean stop.** `stop` claims nothing new and lets the active job finish. One
-  that needs more than `shutdown_timeout` + 5 seconds is cut, and delivered again
-  once its lease has expired.
+- **A worker goes on.** Neither an error of the engine nor the network ends it, and a
+  task almost never does (see "When a part of a server ends by itself" in
+  `docs/reliability.md`). It pauses after a failure, at most a second, and claims again.
+- **Lease.** The lease of a running job is extended every third of its length. A
+  renewal that fails is tried again until the lease has ended. If the engine says
+  that the reservation is over, the log names the job: another worker may run it
+  too, and its result is not sent any more.
+- **Settlement.** `job.acknowledged`, `job.retry_scheduled` and `job.dead` mean that
+  the engine has confirmed them. What the engine refuses for now (`overloaded`,
+  `shutting_down`), or what could not be sent, is asked again while the lease lasts.
+  What may have been done already (`internal`, a lost answer) is not asked again: if
+  it was not done, the job is delivered again at the end of its lease.
+- **Publication.** The error of a push tells whether the job may exist all the same.
+  Pushed again under the same identifier, it exists once, as long as the engine
+  remembers it: a job that has finished is forgotten after `jobs.completed_retention_ms`
+  (60 seconds by default), and would then be stored and run again.
+
+  ```ruby
+  begin
+    SendEmail.enqueue(42)
+  rescue SolidJobs::Backends::SolidEngine::Outcome => error
+    error.outcome_unknown? # false: the job does not exist
+    SendEmail.with_options(id: error.job_id).enqueue(42)
+  end
+  ```
+
+  For a list, choose the identifiers (UUIDs) before, and publish the whole list again
+  within this time:
+  `SendEmail.enqueue_many([[42], [43]], ids: ids)`.
+
+- **Clean stop.** `stop` claims nothing new and lets the active job finish, with its
+  lease. One that needs more than `shutdown_timeout` + 5 seconds is cut, and delivered
+  again once its lease has expired.
 - **Durability is a server setting.** With `durability = "memory"` (default) a
   server restart loses every job. With `"strict"` or `"balanced"` and a
   `data_dir`, confirmed jobs survive a SIGKILL of the server. The 60 s

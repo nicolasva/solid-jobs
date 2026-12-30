@@ -35,11 +35,13 @@ class SolidEngineReliabilityTest < Minitest::Test
     super
   end
 
-  def start_server(durability: "memory", port: nil)
+  def start_server(durability: "memory", port: nil, token: nil)
     @socket = File.join(@dir, "engine.sock")
     config = File.join(@dir, "engine.toml")
     body = +"[server]\nunix_socket = \"#{@socket}\"\n"
-    body << "tcp_addr = \"127.0.0.1:#{port}\"\n" if port
+    # Without an address, the server takes 127.0.0.1:7777: two suites at the same time would hinder each other.
+    body << "tcp_addr = \"127.0.0.1:#{port || 0}\"\n"
+    body << "auth_token = \"#{token}\"\n" if token
     body << "\n[storage]\ndurability = \"#{durability}\"\ndata_dir = \"#{File.join(@dir, "data")}\"\n" unless durability == "memory"
     File.write(config, body)
     FileUtils.rm_f(@socket)
@@ -51,9 +53,9 @@ class SolidEngineReliabilityTest < Minitest::Test
 
   def url = "unix://#{@socket}"
 
-  def client(target = url)
+  def client(target = url, **options)
     @client&.close
-    @client = SolidJobs::Backends::SolidEngine.new(url: target, lease_ms: LEASE_MS)
+    @client = SolidJobs::Backends::SolidEngine.new(url: target, lease_ms: LEASE_MS, **options)
   end
 
   def enqueue(count, task = "ReliabilityTask")
@@ -216,6 +218,67 @@ class SolidEngineReliabilityTest < Minitest::Test
     assert_equal ids.size, states(ids).count(:missing), "memory durability must not claim persistence"
   end
 
+  # A server that stops answers with errors (`shutting_down`), then nobody is at
+  # its address. No worker may end for that: until 0.10.3, the first error was the
+  # end of it, without a word.
+  def test_workers_survive_the_restarts_of_the_server
+    server = start_server(durability: "strict")
+    ids = enqueue(60)
+    workers = %w[thread ractor].map do |mode|
+      start_worker("RELIABILITY_MODE" => mode, "RELIABILITY_CONCURRENCY" => "2", "RELIABILITY_EACH" => "0.05",
+                   "RELIABILITY_THREADS" => "1")
+    end
+    %w[TERM TERM KILL].each do |signal|
+      sleep 0.5
+      kill(server, signal)
+      reap(server)
+      @pids.delete(server)
+      sleep 0.2
+      server = start_server(durability: "strict")
+    end
+    client
+    ids << @client.enqueue({"task" => "ReliabilityTask", "arguments" => [60], "channel" => "rel", "max_failures" => 0})[:id]
+
+    wait_for(timeout: 60, message: "every job to complete") { states(ids).all?(:completed) }
+    ids.each_index { |index| assert_operator done(index), :>=, 1, "job #{index} never completed" }
+    workers.each { |pid| assert Process.kill(0, pid), "a worker process died" }
+    # Each of the four workers still works: jobs come until all of them have done one.
+    wait_for(message: "a job done by each worker") do
+      @client.enqueue({"task" => "ReliabilityTask", "arguments" => [100], "channel" => "rel"})
+      seen = log_lines.filter_map { |line| line[/\A(\d+\/\d+) done 100\z/, 1] }.uniq
+      workers.all? { |pid| seen.count { |worker| worker.start_with?("#{pid}/") } == 2 }
+    end
+  end
+
+  # The engine still has the reservation: a job that is longer than its lease must
+  # not run twice because the connection was cut once.
+  def test_a_cut_connection_does_not_cost_a_running_job_its_lease
+    start_server(port: free_port)
+    proxy = DroppingProxy.new(@tcp_port)
+    id = enqueue(1).first
+    start_worker("RELIABILITY_URL" => "tcp://127.0.0.1:#{proxy.port}", "RELIABILITY_SLOW" => "4", "RELIABILITY_SLOW_INDEX" => "0")
+    wait_for(message: "job 0 to start") { started(0) >= 1 }
+    3.times { sleep 0.6; proxy.drop }
+
+    wait_for(message: "job 0 to complete") { state(id) == :completed }
+    assert_equal 1, started(0), "the job ran twice"
+    assert_equal 1, @client.job(id)[:attempts]
+  ensure
+    proxy&.close
+  end
+
+  def test_the_token_of_the_engine
+    start_server(port: free_port, token: "secret")
+    address = "tcp://127.0.0.1:#{@tcp_port}"
+
+    error = assert_raises(SolidJobs::Backends::SolidEngine::Error) { client(address).ping }
+    assert_equal :unauthorized, error.code
+    error = assert_raises(SolidJobs::Backends::SolidEngine::Error) { client(address, auth_token: "wrong").ping }
+    assert_equal :unauthorized, error.code
+    assert client(address, auth_token: "secret").ping
+    assert client.ping, "the local socket asks for no token"
+  end
+
   # The next job still runs, although there is a single worker, and the worker still
   # hears the stop: on Ruby 3.4, `require` made the Ractor deaf, see SolidJobs::Orders.
   def test_a_file_that_cannot_be_loaded_does_not_end_the_worker
@@ -315,8 +378,12 @@ class SolidEngineReliabilityTest < Minitest::Test
     def drop_connections_after(_event, delay: 0.7)
       Thread.new do
         sleep delay
-        @mutex.synchronize { @connections.each { |pair| pair.each { |s| s.close rescue nil } }; @connections.clear }
+        drop
       end
+    end
+
+    def drop
+      @mutex.synchronize { @connections.each { |pair| pair.each { |s| s.close rescue nil } }; @connections.clear }
     end
 
     def close

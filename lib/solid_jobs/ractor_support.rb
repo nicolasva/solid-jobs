@@ -42,11 +42,15 @@ module SolidJobs
       sleep 0.05 while thread.alive?
     end
 
-    def write(io, data)
+    # The block raises the error of the caller when the other side has not taken
+    # everything within +timeout+ seconds.
+    def write(io, data, timeout = nil)
+      deadline = Utilities.monotonic_seconds + timeout if timeout
       until data.empty?
         written = io.write_nonblock(data, exception: false)
         if written == :wait_writable
-          IO.select(nil, [io])
+          left = [deadline - Utilities.monotonic_seconds, 0].max if deadline
+          yield unless IO.select(nil, [io], nil, left)
         else
           data = data.byteslice(written..)
         end

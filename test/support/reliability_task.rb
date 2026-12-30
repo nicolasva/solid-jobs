@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 # Task shared by the reliability tests and the worker subprocess. Every phase is
-# appended to RELIABILITY_LOG so a test can reconstruct what happened per job.
+# appended to RELIABILITY_LOG so a test can reconstruct what happened per job. With
+# RELIABILITY_THREADS, also by which worker of the process.
 class ReliabilityTask
   include SolidJobs::Task
   task_options channel: "rel", max_failures: 0
@@ -9,7 +10,7 @@ class ReliabilityTask
   def execute_task(index)
     log("start #{index}")
     sleep(Float(ENV.fetch("RELIABILITY_SLOW", "0"))) if index == Integer(ENV.fetch("RELIABILITY_SLOW_INDEX", "-1"))
-    sleep(0.01)
+    sleep(Float(ENV.fetch("RELIABILITY_EACH", "0.01")))
     log("done #{index}")
   end
 
@@ -18,7 +19,7 @@ class ReliabilityTask
   def log(line)
     File.open(ENV.fetch("RELIABILITY_LOG"), "a") do |file|
       file.flock(File::LOCK_EX)
-      file.puts("#{Process.pid} #{line}")
+      file.puts("#{Process.pid}#{"/#{Thread.current.object_id}" if ENV.key?("RELIABILITY_THREADS")} #{line}")
     end
   end
 end

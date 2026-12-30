@@ -45,10 +45,12 @@ class LeasedBackend
   def ack(lease) = settle(:ack, lease)
   def fail_job(lease) = settle(:fail, lease)
   def close = @calls << [:close]
-  def done? = @leases.empty? && @calls.count { |name,| %i[ack fail].include?(name) } == @calls.count { |name,| name == :claim }
+  def done? = @leases.empty? && (ids(:claim) - ids(:ack, :fail)).empty? && @errors.values.all?(&:empty?)
   def extensions(id) = @calls.select { |name, lease_id| name == :extend && lease_id == id }
 
   private
+
+  def ids(*names) = @calls.filter_map { |name, id| id if names.include?(name) }
 
   def settle(name, lease)
     note(name, lease)
@@ -101,14 +103,15 @@ class BackendWorkerTest < Minitest::Test
     assert_equal %i[claim close extend], backend.calls.map(&:first).uniq.sort
   end
 
-  # Because it has too much to do, because it stops, or for a reason of its own. It
-  # gives a job that it did not settle again, once its lease has ended.
+  # Because it has too much to do, because it stops, or for a reason of its own. What
+  # it has not settled is asked again, as long as the lease lasts.
   def test_what_the_engine_refuses_does_not_end_the_worker
     refusals = %i[overloaded shutting_down internal].map { |code| SolidJobs::Backends::SolidEngine::Error.new(code, "try later") }
     backend = run_worker(LeasedBackend.new([0, 0], errors: {claim: refusals.dup, ack: refusals.first(1)}))
 
-    assert_equal [[:claim, 0], [:ack, 0], [:claim, 1], [:ack, 1], [:close, nil]], backend.calls.map { |name, id| [name, id] }
-    assert_equal 4, @log.string.scan("refused a request, going on: ").size, @log.string
+    calls = backend.calls.filter_map { |name, id| [name, id] unless name == :extend }
+    assert_equal [[:claim, 0], [:ack, 0], [:ack, 0], [:claim, 1], [:ack, 1], [:close, nil]], calls
+    assert_equal 1, @log.string.scan("claim failed, retrying: ").size, @log.string
   end
 
   # The name of the engine cannot be found for a while, or another program has published
@@ -118,7 +121,7 @@ class BackendWorkerTest < Minitest::Test
     backend = run_worker(LeasedBackend.new([0], errors: {claim: errors, ack: [SocketError.new("no address")]}))
 
     assert_equal [[:claim, 0], [:ack, 0], [:close, nil]], backend.calls.map { |name, id| [name, id] }
-    assert_equal ["claim failed", "claim failed", "claim failed", "settlement failed"], @log.string.scan(/claim failed|settlement failed/)
+    assert_equal ["claim failed", "settlement failed"], @log.string.scan(/claim failed|settlement failed/)
   end
 
   def test_a_failed_job_whose_retry_options_cannot_be_read_does_not_end_the_worker

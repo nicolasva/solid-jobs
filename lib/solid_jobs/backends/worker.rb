@@ -1,23 +1,32 @@
 # frozen_string_literal: true
 
-require "json"
-
 module SolidJobs
   module Backends
     # Claim/execute/ack loop for channels served by a non-Redis backend
     # (SolidEngine). One instance per thread; it owns its backend connection.
+    # Neither the engine nor the network ends it. For what a task can still do, see
+    # Supervision.
     class Worker
       IDLE_SLEEP = 0.02
 
-      # What the network can answer to a correct request.
-      LOST_CONNECTION = [SystemCallError, IOError, SocketError, Backends::SolidEngine::ProtocolError].freeze
-      private_constant :LOST_CONNECTION
+      # The pause after a failure doubles at each failure in a row, up to the
+      # longest one.
+      FIRST_PAUSE = 0.1
+      LONGEST_PAUSE = 1.0
+
+      # A failure that lasts comes back several times a second. The log gets one
+      # line in this time.
+      REPORT_EVERY = 30.0
+
+      # How long a worker that stops still tries to settle its last job.
+      LAST_TRIES = 1.0
 
       # +job+: the envelope of the job in progress, nil between two jobs.
       attr_reader :processed, :failed, :job
 
       def initialize(config:, backend_name:, channels:, processor_id: 0)
         @config = config
+        @backend_name = backend_name
         @backend = config.build_backend(backend_name)
         @channels = channels.flat_map { |name, weight| Array.new(weight, name) }
         @processor_id = processor_id
@@ -25,10 +34,15 @@ module SolidJobs
         @processed = 0
         @failed = 0
         @cursor = 0
+        @failures = 0
+        @refused = {} # the channels that the engine refuses for now: [failures, end of the pause]
+        @stop = -> { false }
         @lease = Mutex.new
+        @lease_seconds = @backend.supports?(:lease_extension) ? @backend.lease_ms / 1000.0 : 0.0
       end
 
       def run(stop:, paused: -> { false })
+        @stop = stop
         until stop.call
           if paused.call
             sleep 0.05
@@ -45,86 +59,125 @@ module SolidJobs
 
       private
 
-      # What the engine refuses, for example because it has too much to do or because
-      # it stops, does not end the worker. A job that it did not settle comes back
-      # once its lease has ended.
       def work
         @job = nil
         claim = next_claim
         claim ? perform(claim) : sleep(IDLE_SLEEP)
-      rescue Backends::SolidEngine::Error => error
-        @config.logger.warn("SolidJobs backend refused a request, going on: #{error.message}")
-        sleep 0.1
+      rescue ApplicationFailure => error
+        # Nothing should come here. The job in progress, if any, is delivered
+        # again once its lease has ended.
+        log(:error, "SolidJobs backend worker goes on after an unexpected error: #{error.class}: " \
+                    "#{Utilities.error_message(error)} (#{error.backtrace&.first})")
+        failure_pause
       end
 
+      # Each channel has its turn, as often as its weight says. One that the
+      # engine refuses for now waits alone. Without an answer, all of them wait: a
+      # claim is not sent again, the job that it may have reserved waits for the
+      # end of its lease.
       def next_claim
         @channels.length.times do
           channel = @channels[@cursor % @channels.length]
           @cursor += 1
-          claim = @backend.claim(channel)
-          return claim if claim
+          failures, pause_end = @refused.fetch(channel, [0, 0])
+          next if monotonic < pause_end
+
+          begin
+            claim = @backend.claim(channel)
+            @failures = 0
+            @refused.delete(channel)
+            return claim if claim
+          rescue Backends::SolidEngine::Error => error
+            report_claim(error)
+            @refused[channel] = [failures + 1, monotonic + pause_after(failures + 1)]
+          end
         end
         nil
-      rescue *LOST_CONNECTION, JSON::ParserError, EncodingError => error
-        @config.logger.warn("SolidJobs backend claim failed, retrying: #{error.class}: #{error.message}")
-        sleep 0.1
+      rescue ExecutionHalt
+        raise
+      rescue StandardError => error
+        report_claim(error)
+        failure_pause
         nil
+      end
+
+      def report_claim(error)
+        return if @reported_at && monotonic - @reported_at < REPORT_EVERY
+
+        @reported_at = monotonic
+        log(:warn, "SolidJobs backend claim failed, retrying: #{error.class}: #{error.message}")
       end
 
       def perform(claim)
         envelope = @job = claim.envelope
         attributes = {reservation_id: claim.reservation_id, attempt: claim.attempt,
                       **Instrumentation.worker_attributes(@processor_id)}
+        hold(claim)
+        return refuse(claim, attributes) unless envelope
+
         Instrumentation.emit(@config, :reserved, envelope, **attributes)
         Instrumentation.emit(@config, :started, envelope, **attributes)
-        started = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-        hold(claim)
+        started = monotonic
         begin
           @executor.execute(envelope)
         rescue ApplicationFailure => error
-          duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
-          Instrumentation.emit(@config, :failed, envelope, **attributes, duration: duration,
-                               error_class: error.class.name, error_message: Utilities.error_message(error))
-          handle_failure(claim, envelope, error, attributes)
           @failed += 1
+          details = {**attributes, error_class: error.class.name, error_message: Utilities.error_message(error)}
+          Instrumentation.emit(@config, :failed, envelope, **details, duration: monotonic - started)
+          handle_failure(claim, envelope, error, details)
         else
-          duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started
-          Instrumentation.emit(@config, :completed, envelope, **attributes, duration: duration)
-          settle(claim) { @backend.ack(claim) }
-          Instrumentation.emit(@config, :acknowledged, envelope, **attributes)
-          @processed += 1
+          Instrumentation.emit(@config, :completed, envelope, **attributes, duration: monotonic - started)
+          if settle(claim) { @backend.ack(claim) }
+            @processed += 1
+            Instrumentation.emit(@config, :acknowledged, envelope, **attributes)
+          end
         end
       ensure
         hold(nil)
       end
 
+      # A job of another program: its payload is not one of ours. The engine keeps
+      # it as dead.
+      def refuse(claim, attributes)
+        @failed += 1
+        error = InvalidJobError.new("its payload is not a SolidJobs envelope")
+        log(:error, "SolidJobs cannot run job #{claim.id}: #{error.message}")
+        return unless settle(claim) { @backend.fail_job(claim) }
+
+        Instrumentation.emit(@config, :dead, {"id" => claim.id}, **attributes,
+                             error_class: error.class.name, error_message: error.message)
+      end
+
       # Mirrors FailurePolicy: retry with backoff while allowed, then discard.
-      def handle_failure(claim, envelope, error, attributes)
-        failure_count = claim.attempt
-        task = resolve_task(envelope)
-        decision = call_task(envelope, task, :retry_delay_callback, failure_count, error, envelope)
-        if retry_allowed?(envelope, claim.attempt) && !%i[drop archive].include?(decision)
-          delay = usable_delay(envelope, decision) || backoff(failure_count)
-          settle(claim) { @backend.retry_job(claim, delay: delay) }
-          Instrumentation.emit(@config, :retry_scheduled, envelope, **attributes,
-                               error_class: error.class.name, error_message: Utilities.error_message(error))
+      def handle_failure(claim, envelope, error, details)
+        delay = next_attempt(claim, envelope, error)
+        if delay
+          confirmed = settle(claim) { @backend.retry_job(claim, delay: delay) }
+          Instrumentation.emit(@config, :retry_scheduled, envelope, **details) if confirmed
         else
-          call_task(envelope, task, :final_failure_callback, envelope, error) if decision != :drop
-          settle(claim) { @backend.fail_job(claim) }
-          Instrumentation.emit(@config, :dead, envelope, **attributes,
-                               error_class: error.class.name, error_message: Utilities.error_message(error))
+          confirmed = settle(claim) { @backend.fail_job(claim) }
+          Instrumentation.emit(@config, :dead, envelope, **details) if confirmed
         end
       end
 
-      # An error of a callback neither ends the worker nor keeps the job from being
-      # retried or discarded.
+      # The seconds before the next attempt, nil if there is none.
+      def next_attempt(claim, envelope, error)
+        task = resolve_task(envelope)
+        decision = call_task(envelope, task, :retry_delay_callback, claim.attempt, error, envelope)
+        if retry_allowed?(envelope, claim.attempt) && !%i[drop archive].include?(decision)
+          return usable_delay(envelope, decision) || backoff(claim.attempt)
+        end
+
+        call_task(envelope, task, :final_failure_callback, envelope, error) if decision != :drop
+        nil
+      end
+
+      # The code of the application cannot keep the job from being settled.
       def call_task(envelope, task, name, *arguments)
         ForkGuard.call { task.public_send(name, *arguments) } if task.respond_to?(name)
       rescue ApplicationFailure => error
-        @config.logger.error(
-          "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \
-          "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}",
-        )
+        log(:error, "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \
+                    "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}")
         nil
       end
 
@@ -133,7 +186,7 @@ module SolidJobs
         return unless value.is_a?(Numeric)
         return value if value.real? && value.finite?
 
-        @config.logger.warn("SolidJobs: #{envelope["task"]} returned the retry delay #{value}; the default delay is used")
+        log(:warn, "SolidJobs: #{envelope["task"]} returned the retry delay #{value}; the default delay is used")
         nil
       end
 
@@ -145,9 +198,7 @@ module SolidJobs
           attempt <= Integer(envelope.fetch("max_failures", 0))
         end
       rescue ArgumentError, TypeError, RangeError => error # another program has written them
-        @config.logger.warn(
-          "SolidJobs cannot read the retry options of job #{envelope["id"]}, it is not retried: #{error.message}",
-        )
+        log(:warn, "SolidJobs cannot read the retry options of job #{envelope["id"]}, it is not retried: #{error.message}")
         false
       end
 
@@ -163,41 +214,140 @@ module SolidJobs
         nil
       end
 
-      # A stale reservation means the job was reclaimed: fencing did its job.
+      # Asks the engine to end the reservation. True once the engine has confirmed
+      # it: nothing else may be reported as done.
+      #
+      # What the engine refuses for now, or what could not be sent, has changed
+      # nothing: it is asked again while the lease can last. What may have been
+      # done is not asked again: if it was not done, the engine delivers the job
+      # again at the end of its lease (at-least-once).
       def settle(claim)
-        yield
-      rescue Backends::SolidEngine::Error => error
-        raise unless error.code == :stale_reservation
-
-        @config.logger.warn("Claim fencing rejected stale settlement: #{claim.id}")
-      rescue *LOST_CONNECTION => error
-        # Settlement unknown: leave the lease to expire so the job is redelivered (at-least-once).
-        @config.logger.warn("SolidJobs settlement failed, job will be redelivered: #{claim.id} #{error.class}: #{error.message}")
+        started = monotonic
+        failures = 0
+        begin
+          @lease.synchronize do
+            unless @lost
+              yield
+              @held = nil # its reservation has ended: nothing to extend any more
+              return true
+            end
+          end
+          log(:warn, "Claim fencing: the reservation of job #{claim.id} had ended, its result is not reported")
+        rescue ExecutionHalt
+          raise
+        rescue StandardError => error
+          failures += 1
+          if not_executed?(error) && monotonic - started < (@stop.call ? LAST_TRIES : @lease_seconds)
+            sleep pause_after(failures)
+            retry
+          end
+          report_settlement(claim, error)
+        end
+        false
       end
 
-      # The claim whose lease must not expire, nil between two jobs. Waits for an extension
-      # that is on its way.
+      def report_settlement(claim, error)
+        if reservation_ended?(error)
+          log(:warn, "Claim fencing rejected stale settlement: #{claim.id}")
+        else
+          log(:warn, "SolidJobs settlement failed, job will be redelivered unless the engine has settled it: " \
+                     "#{claim.id} #{error.class}: #{error.message}")
+        end
+      end
+
+      # The engine says so, or the request has not left.
+      def not_executed?(error)
+        return %i[overloaded shutting_down].include?(error.code) if error.is_a?(Backends::SolidEngine::Error)
+
+        error.is_a?(Backends::SolidEngine::Outcome) && !error.outcome_unknown?
+      end
+
+      def reservation_ended?(error)
+        error.is_a?(Backends::SolidEngine::Error) && %i[stale_reservation not_found].include?(error.code)
+      end
+
+      # The claim whose lease must not expire, nil between two jobs. Waits for an
+      # extension that is on its way.
       def hold(claim)
         return unless @backend.supports?(:lease_extension)
 
-        @keeper ||= keep_leases
-        @lease.synchronize { @held = claim }
+        @keeper = keep_leases unless @keeper&.alive?
+        @lease.synchronize do
+          @held = claim
+          @held_until = monotonic + @lease_seconds
+          @lost = false
+        end
       end
 
       # One thread for all the jobs of this worker, see RactorSupport.
       def keep_leases
-        interval = @backend.lease_ms / 3000.0
+        interval = @lease_seconds / 3
         Thread.new do
+          failures = 0
           loop do
-            sleep interval
-            @lease.synchronize do
-              @backend.extend_lease(@held) if @held
-            rescue StandardError
-              @held = nil
-            end
+            sleep failures.zero? ? interval : [pause_after(failures), interval / 4].min
+            failures = @lease.synchronize { extend_held } ? 0 : failures + 1
           end
         end
       end
+
+      # False if the engine must be asked again soon: it has not extended the
+      # lease, but the lease can still last. An extension can be sent twice, it only
+      # moves the end of the lease.
+      def extend_held
+        return true unless @held
+
+        asked = monotonic
+        @backend.extend_lease(@held)
+        @held_until = asked + @lease_seconds
+        true
+      rescue StandardError => error
+        return false if passing?(error) && monotonic < @held_until
+
+        let_go(error)
+        true
+      end
+
+      # What the engine or the network can answer to a correct extension, and that
+      # says nothing about the lease.
+      def passing?(error)
+        case error
+        when Backends::SolidEngine::Error then %i[overloaded shutting_down internal].include?(error.code)
+        when Backends::SolidEngine::ProtocolError, SystemCallError, IOError, SocketError then true
+        else false
+        end
+      end
+
+      def let_go(error)
+        claim, @held = @held, nil
+        @lost = reservation_ended?(error)
+        log(:warn, "SolidJobs #{@lost ? "has lost" : "could not extend"} the lease of job #{claim.id} " \
+                   "(reservation #{claim.reservation_id}, backend #{@backend_name}, worker #{@processor_id}), " \
+                   "another worker may run it too: #{error.class}: #{error.message}")
+      end
+
+      # Ends early for a stop.
+      def failure_pause
+        @failures += 1
+        ends_at = monotonic + pause_after(@failures)
+        until @stop.call || (left = ends_at - monotonic) <= 0
+          sleep [left, 0.1].min
+        end
+      end
+
+      # Not the same one for all the workers, which would come back together.
+      def pause_after(failures)
+        [FIRST_PAUSE * (2**[failures - 1, 10].min), LONGEST_PAUSE].min * (0.5 + (rand / 2))
+      end
+
+      # A logger that fails does not end the worker either.
+      def log(severity, message)
+        @config.logger.public_send(severity, message)
+      rescue StandardError, ScriptError
+        nil
+      end
+
+      def monotonic = Utilities.monotonic_seconds
     end
   end
 end

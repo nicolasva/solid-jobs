@@ -127,11 +127,16 @@ module SolidJobs
         publish("task" => self, "arguments" => arguments)
       end
 
-      def enqueue_many(argument_sets, chunk_size: Publisher::DEFAULT_CHUNK_SIZE)
+      # +ids+: one for each set of arguments, chosen by the application. SolidEngine
+      # stores a job once under one id, as long as it remembers it: after an error,
+      # the whole list can be published again, but not later than
+      # `jobs.completed_retention_ms` (60 seconds by default) after the end of a job.
+      def enqueue_many(argument_sets, ids: nil, chunk_size: Publisher::DEFAULT_CHUNK_SIZE)
         Publisher.new.publish_many(
           current_task_options.merge(
             "task" => self,
             "arguments" => argument_sets,
+            "id" => ids,
             "chunk_size" => chunk_size,
           ),
         )

@@ -56,8 +56,11 @@ module SolidJobs
       raise ArgumentError, "chunk_size must be positive" unless chunk_size.positive?
 
       explicit_id = source.delete("id")
-      if explicit_id && argument_sets.respond_to?(:size) && argument_sets.size > 1
-        raise InvalidJobError, "An explicit id is only valid for a single task"
+      sets = argument_sets.size if argument_sets.respond_to?(:size)
+      if explicit_id.is_a?(Array)
+        raise InvalidJobError, "Task 'id' Array must match the number of argument sets" if sets && explicit_id.size != sets
+      elsif explicit_id && sets && sets > 1
+        raise InvalidJobError, "An explicit id is only valid for a single task: give an Array of them"
       end
 
       template = normalize(source.merge("arguments" => []))
@@ -67,10 +70,8 @@ module SolidJobs
         envelopes = chunk.filter_map.with_index do |arguments, index|
           raise InvalidJobError, "Each task's arguments must be an Array" unless arguments.is_a?(Array)
 
-          item = template.merge(
-            "arguments" => arguments,
-            "id" => explicit_id || SecureRandom.uuid,
-          )
+          id = explicit_id.is_a?(Array) ? explicit_id[chunk_index * chunk_size + index] : explicit_id
+          item = template.merge("arguments" => arguments, "id" => id || SecureRandom.uuid)
           item["run_at"] = run_times.is_a?(Array) ? run_times[chunk_index * chunk_size + index] : run_times if run_times
           intercepted = intercept(item)
           if intercepted

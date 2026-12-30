@@ -2,6 +2,50 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+Upgrade if some of your channels are on SolidEngine.
+
+### Fixed
+
+- **A task whose result SolidEngine refuses for now no longer runs a second time.** When the
+  engine answers `overloaded` or `shutting_down`, for example while the server restarts, or
+  when it cannot be reached, the worker asks again while the lease lasts. It gave up at the
+  first refusal. When the answer is lost, the request is not sent again: the engine decides,
+  as before. `job.acknowledged`, `job.retry_scheduled` and `job.dead` are only sent once the
+  engine has confirmed them, and only such jobs are counted as processed.
+- **One lost renewal no longer costs a running job its lease.** The worker gave up at the
+  first failure of any kind, a cut connection included: the job then ran a second time
+  somewhere else when it was longer than its lease. The renewal is now tried again until the
+  lease has ended or the engine says that the reservation is over, and the log names the job.
+- After a refusal or a failure, a worker waits longer each time, at most a second, and the log
+  gets one line in 30 seconds. A channel that is refused does not keep the others waiting.
+- A job that another program has pushed, whose payload is not one of ours, is kept as dead by
+  the engine at once. It came back at the end of each lease, up to its last attempt.
+- The first request after a restart of the server no longer fails: the client sees that its
+  connection has been closed before it uses it.
+- A connection attempt has a time limit. An address that does not answer kept a worker or a
+  publication waiting for more than a minute.
+- An answer that is cut short is refused. A push could be reported as a duplicate for it.
+
+### Added
+
+- `auth_token:` in the definition of a SolidEngine backend, for a server that asks for a token
+  on TCP.
+- Every error of the SolidEngine client answers `outcome_unknown?`: true if the engine may
+  have done what was asked. After a push, `job_id` names the job: pushed again under this
+  `id`, it exists once, as long as the engine remembers it (`jobs.completed_retention_ms`
+  after its end, 60 seconds by default).
+- `enqueue_many(..., ids:)`: the application can choose the identifiers. On SolidEngine, a list
+  whose publication has failed can be published again without a second job, within the same time.
+
+### Changed
+
+- `timeout:` of a SolidEngine backend (5 seconds by default) is the limit of a whole request,
+  connection included. It was the longest silence between two parts of an answer.
+- A SolidEngine backend with a wrong address scheme is refused when it is built, no longer at
+  its first request.
+
 ## [0.12.0] - 2026-12-29
 
 Before you upgrade, if the Redis user of your servers is restricted: allow it the new keys

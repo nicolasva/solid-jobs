@@ -22,6 +22,7 @@ class SolidEngineBackendTest < Minitest::Test
     File.write(File.join(@dir, "engine.toml"), <<~TOML)
       [server]
       unix_socket = "#{@sock}"
+      tcp_addr = "127.0.0.1:0"
     TOML
     @pid = spawn(BIN, "--config", File.join(@dir, "engine.toml"), out: File::NULL, err: File::NULL)
     SolidEngineSocket.wait(@sock)
