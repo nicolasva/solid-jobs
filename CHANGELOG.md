@@ -45,6 +45,8 @@ Upgrade if some of your channels are on SolidEngine.
   connection included. It was the longest silence between two parts of an answer.
 - A SolidEngine backend with a wrong address scheme is refused when it is built, no longer at
   its first request.
+- The error `has ended by itself` also names a program that ends without `Conductor#stop` as a
+  possible reason. It only spoke of `Thread.exit`, although each part of the server logs it then.
 
 ## [0.12.0] - 2026-12-29
 

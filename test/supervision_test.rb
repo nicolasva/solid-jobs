@@ -243,6 +243,20 @@ class SupervisionTest < Minitest::Test
     refute_match(/by itself/, @log.string)
   end
 
+  # Ruby ends the parts of a program that ends without a stop. None of them can tell
+  # it from Thread.exit.
+  def test_an_end_without_an_error_names_a_forgotten_stop
+    orders = SolidJobs::Orders.new
+    @config.instrumenter = SolidJobs::NullInstrumenter
+    Thread.new do
+      SolidJobs::Supervision.call(orders.to_ractor, @config, "scheduler") { Thread.exit }
+    end.join
+
+    assert_match(/scheduler has ended by itself: no error, .* Thread\.exit, .* without Conductor#stop$/, @log.string)
+  ensure
+    orders&.close
+  end
+
   private
 
   # Its supervisor would start another one now.
