@@ -36,8 +36,6 @@ require_relative "solid_jobs/integrity_check"
 require_relative "solid_jobs/backends/worker"
 require_relative "solid_jobs/conductor"
 require_relative "solid_jobs/catalog"
-require_relative "solid_jobs/rails_adapter" if defined?(::ActiveJob::Base)
-require_relative "solid_jobs/railtie" if defined?(::Rails::Railtie)
 
 module SolidJobs
   CONFIG_KEY = :solid_jobs_config
@@ -111,3 +109,7 @@ module SolidJobs
     Recovery.call(config: config).result
   end
 end
+
+# At the end: they define a task, which reads SolidJobs.config.
+require_relative "solid_jobs/rails_adapter" if defined?(::ActiveJob::Base)
+require_relative "solid_jobs/railtie" if defined?(::Rails::Railtie)

@@ -52,4 +52,25 @@ class ActiveJobTest < Minitest::Test
 
     assert_in_delta timestamp, SolidJobs::RailsAdapter::AdapterTask.captured.last["run_at"], 0.001
   end
+
+  # `config.active_job.queue_adapter = :solid_jobs` is read by this initializer of Rails.
+  def test_rails_knows_the_adapter_before_it_looks_for_it
+    program = "module Rails; class Railtie; def self.initializer(name, **options) = print(name, options[:before]); end; end; require 'solid_jobs'"
+    output = IO.popen([RbConfig.ruby, "-W0", *$LOAD_PATH.map { |path| "-I#{path}" }, "-e", program], err: %i[child out], &:read)
+
+    assert_equal "solid_jobs.active_jobactive_job.set_configs", output
+  end
+
+  # A Rails application loads Active Job before the gems of its Gemfile.
+  def test_the_gem_can_be_loaded_after_active_job
+    {
+      "Active Job" => "module ActiveJob; class Base; end; end",
+      "Rails" => "module Rails; class Railtie; def self.initializer(*) = nil; end; end",
+    }.each do |name, code|
+      program = "#{code}; require 'solid_jobs'; print SolidJobs::RailsAdapter::AdapterTask.task_options.class"
+      output = IO.popen([RbConfig.ruby, "-W0", *$LOAD_PATH.map { |path| "-I#{path}" }, "-e", program], err: %i[child out], &:read)
+
+      assert_equal "Hash", output, name
+    end
+  end
 end

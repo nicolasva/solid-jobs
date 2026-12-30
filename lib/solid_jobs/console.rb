@@ -97,7 +97,17 @@ module SolidJobs
     def load_application
       return unless @options[:require]
 
+      prepare_rails
       require File.expand_path(@options[:require])
+    end
+
+    # Rails looks for the adapter of Active Job while it starts. This program has loaded
+    # SolidJobs before Rails: without its railtie, `queue_adapter = :solid_jobs` is unknown.
+    def prepare_rails
+      return unless Gem.loaded_specs.key?("railties")
+
+      require "rails"
+      require_relative "railtie"
     end
 
     def apply_options

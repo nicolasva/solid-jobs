@@ -52,7 +52,12 @@ For access to SolidTrace, contact me at [nicolas.vandenbogaerde@gmail.com](mailt
 gem "solid-jobs"
 ```
 
-Then run `bundle install`.
+Then run `bundle install`. In a Rails application, name the file, so that
+`Bundler.require` loads it:
+
+```ruby
+gem "solid-jobs", require: "solid_jobs"
+```
 
 ## Defining and submitting tasks
 
@@ -544,7 +549,12 @@ absent:
 
 The Active Job adapter remains available as
 `ActiveJob::QueueAdapters::SolidJobsAdapter`, but it writes only SolidJobs
-envelopes and keys.
+envelopes and keys. Choose it with `config.active_job.queue_adapter = :solid_jobs`.
+
+**Active Job jobs need SolidEngine with `config.execution_mode = :thread`.** Rails
+does not run in a Ractor, and the channels of Redis only have Ractors: there, such a
+job is published, then fails at each attempt (`defined with an un-shareable Proc in a
+different Ractor`).
 
 ## Instrumentation
 

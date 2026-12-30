@@ -27,6 +27,11 @@ Upgrade if some of your channels are on SolidEngine.
 - A connection attempt has a time limit. An address that does not answer kept a worker or a
   publication waiting for more than a minute.
 - An answer that is cut short is refused. A push could be reported as a duplicate for it.
+- **SolidJobs can be loaded after Active Job or Rails.** `require "solid_jobs"` failed there with
+  ``undefined method `config'``: a Rails application whose Gemfile loads it did not start.
+- `config.active_job.queue_adapter = :solid_jobs` is found by Rails, in the application and in the
+  `solid-jobs` program. It was registered after Rails had looked for it. The README now says where
+  the jobs of Active Job can run: on SolidEngine with `execution_mode = :thread`, not on Redis.
 
 ### Added
 
