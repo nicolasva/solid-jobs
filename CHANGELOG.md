@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- The error `has ended by itself` also names a program that ends without `Conductor#stop` as a
+  possible reason. It only spoke of `Thread.exit`, although each part of the server logs it then.
+
 ## [0.12.0] - 2026-12-29
 
 Before you upgrade, if the Redis user of your servers is restricted: allow it the new keys

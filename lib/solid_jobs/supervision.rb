@@ -6,7 +6,11 @@ module SolidJobs
   # ends before has met a defect, or a job has ended its thread. The others would go
   # on as if nothing had happened. So it says that it ends: to the server, see
   # Conductor#running?, in the log, and with the event worker.degraded.
+  # A program that ends without Conductor#stop ends its parts too. They cannot
+  # tell this from Thread.exit, so the log names both.
   module Supervision
+    WITHOUT_ERROR = "no error, as after Thread.exit, or when the program ends without Conductor#stop"
+
     # +job+ returns the envelope of the job in progress, if there is one.
     def self.call(orders, config, name, processor_id: nil, job: -> {})
       yield
@@ -18,7 +22,7 @@ module SolidJobs
 
     def self.report(config, name, processor_id, job, error)
       message = Utilities.readable_text(Utilities.error_message(error)) if error
-      reason = error ? [error.class, message, error.backtrace&.first].compact.join(": ") : "no error, as after Thread.exit"
+      reason = error ? [error.class, message, error.backtrace&.first].compact.join(": ") : WITHOUT_ERROR
       work = " while it was handling job #{job["id"]} (#{job["task"]})" if job
       config.logger.error("SolidJobs #{name} has ended by itself#{work}: #{reason}")
       Instrumentation.emit(
