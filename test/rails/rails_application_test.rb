@@ -147,6 +147,23 @@ class RailsApplicationTest < Minitest::Test
       retries.map { |job| job["exception_type"] }.sort
   end
 
+  # Active Job counts the errors in the data that it receives. SolidJobs keeps them as they were
+  # published: `retry_on` would give up too soon at the next attempts.
+  def test_a_failed_job_is_tried_again_with_what_was_published
+    EditingJob.perform_later("text")
+    start
+    wait_until { retries.size == 1 }
+    job = retries.first["arguments"].first
+
+    assert_equal ["text!"], values("edited")
+    assert_equal ["text"], job["arguments"]
+    assert_equal({}, job["exception_executions"])
+    SolidJobs.redis_pool.call("ZADD", SolidJobs::Keyspace::RETRIES, "XX", 0, SolidJobs.redis_pool.call("ZRANGE", SolidJobs::Keyspace::RETRIES, 0, 0).first)
+    wait_until { count("edited") == 2 }
+
+    assert_equal ["text!"], values("edited").uniq
+  end
+
   def test_a_job_that_is_enqueued_in_a_transaction_can_wait_for_its_commit
     waiting = Class.new(CopyingJob) { self.enqueue_after_transaction_commit = true }
     Object.const_set(:WaitingCopyJob, waiting)

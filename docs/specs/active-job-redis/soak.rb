@@ -139,6 +139,9 @@ until now > ends
   puts "#{Time.now.strftime("%d %H:%M")} round #{number} #{good ? "good" : "VIOLATED"}: published #{published}, unknown #{unknown.size}, missing #{missing.size} #{missing.first(3)}, " \
     "more than once #{repeated}, left #{left}, discarded #{discarded}, calm server #{touched ? "HAS CHANGED" : ""} MB/files #{state}, " \
     "Redis #{redis("INFO", "memory")[/used_memory:(\d+)/, 1].to_i / 1024} KB #{redis("DBSIZE")} keys, #{faults}"
+  unless left.zero?
+    puts "  left: #{redis("ZRANGE", "solid_jobs:retries", 0, 2)} #{redis("LRANGE", "solid_jobs:channel:default", 0, 2)} #{redis("KEYS", "solid_jobs:node:*:claimed:*")}"
+  end
   DATABASE.exec("TRUNCATE notes")
   ARCHIVE.exec("TRUNCATE copies")
 end

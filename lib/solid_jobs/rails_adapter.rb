@@ -11,7 +11,9 @@ module SolidJobs
       def execute_task(job_data)
         raise ConfigurationError, ONLY_THREADS unless Ractor.current.equal?(Ractor.main)
 
-        ::ActiveJob::Base.execute(job_data.merge("provider_job_id" => task_id))
+        # Active Job counts the errors in what it receives, and a job can change its arguments.
+        # SolidJobs stores the envelope again when the job fails: they get a copy.
+        ::ActiveJob::Base.execute(Marshal.load(Marshal.dump(job_data)).merge("provider_job_id" => task_id))
       end
     end
   end

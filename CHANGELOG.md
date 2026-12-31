@@ -29,6 +29,10 @@ Upgrade if some of your channels are on SolidEngine.
 - An answer that is cut short is refused. A push could be reported as a duplicate for it.
 - **SolidJobs can be loaded after Active Job or Rails.** `require "solid_jobs"` failed there with
   ``undefined method `config'``: a Rails application whose Gemfile loads it did not start.
+- **A job of Active Job that fails is tried again with what was published.** Active Job counts the
+  errors in the data that it receives, and SolidJobs stored them so: after an error that `retry_on`
+  could not handle, such as a silent Redis, the next attempts could be refused too soon. An
+  argument that the job had changed came back changed. On the channels of Redis only.
 - **A task in a thread that raises `Interrupt` or another signal itself only fails**, as in a
   Ractor. It ended its server. The signals of the system still stop the server: Ruby raises them in
   the main thread, where no task runs.
