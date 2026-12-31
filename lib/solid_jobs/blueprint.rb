@@ -14,7 +14,7 @@ module SolidJobs
     attr_accessor :concurrency, :discarded_limit, :discarded_retention, :logger,
       :on_complex_arguments, :poll_interval_average, :shutdown_timeout,
       :reliable_fetch, :retry_base_delay, :retry_max_delay, :instrumenter,
-      :backend, :url
+      :backend, :url, :frozen_process_timeout
     attr_reader :max_crashes, :default_task_options, :error_handlers, :execute_interceptors,
       :publish_interceptors, :redis_config, :identity
 
@@ -35,6 +35,7 @@ module SolidJobs
       @retry_base_delay = 15.0
       @retry_max_delay = 3_600.0
       @max_crashes = 3
+      @frozen_process_timeout = 600.0
       @discarded_limit = 10_000
       @discarded_retention = 180 * 24 * 60 * 60
       @logger = Logger.new($stdout)
@@ -171,6 +172,11 @@ module SolidJobs
       else
         raise ConfigurationError, "Unknown backend adapter #{adapter.inspect} for #{name.inspect}"
       end
+    end
+
+    # A process that Cluster has forked is another server.
+    def identity=(name)
+      @identity = name.dup.freeze
     end
 
     def redis=(configuration)

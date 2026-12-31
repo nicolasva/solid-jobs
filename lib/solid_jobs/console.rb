@@ -2,6 +2,7 @@
 
 require "optparse"
 require "yaml"
+require_relative "cluster"
 
 module SolidJobs
   class Console
@@ -18,25 +19,13 @@ module SolidJobs
       load_configuration
       load_application
       apply_options
-      @server = Conductor.new(config: SolidJobs.config)
-      read_io, write_io = IO.pipe
-      # Before the start: without them, a signal ends Ruby at once, and the jobs
-      # that already run are cut.
-      handlers = install_signal_handlers(write_io)
-      begin
-        @server.start
-        wait_for_shutdown(@server, read_io)
-      ensure
-        @server.stop
-      end
-      return 0 unless abandoned?
+      return serve unless @options[:processes]
 
-      SolidJobs.config.logger.error("SolidJobs ends with status 1 because of #{@server.abandoned.join(", ")}")
-      1
-    ensure
-      handlers&.each { |signal, handler| Signal.trap(signal, handler) }
-      read_io&.close
-      write_io&.close
+      with_signals do |signals|
+        Cluster.new(SolidJobs.config, processes: Integer(@options[:processes]), signals: signals) do |lifeline, started|
+          serve(lifeline, started)
+        end.run
+      end
     end
 
     # Has a part of the server not ended, or ended by itself? Ruby waits for the
@@ -56,6 +45,7 @@ module SolidJobs
         options.on("-r", "--require PATH", "Require an application file") { |value| @options[:require] = value }
         options.on("-C", "--config PATH", "Load YAML configuration") { |value| @options[:config] = value }
         options.on("-c", "--concurrency N", Integer, "Engine count") { |value| @options[:concurrency] = value }
+        options.on("--processes N", Integer, "Forks N servers, needs threads") { |value| @options[:processes] = value }
         options.on("--redis-execution-mode MODE", "ractor (default) or thread, for the channels of Redis") do |value|
           @options[:redis_execution_mode] = value
         end
@@ -77,6 +67,34 @@ module SolidJobs
 
     private
 
+    # Until the end of this server. That of its +lifeline+ is an order to stop.
+    def serve(lifeline = nil, started = nil)
+      @server = Conductor.new(config: SolidJobs.config)
+      # Before the start: without them, a signal ends Ruby at once, and the jobs
+      # that already run are cut.
+      with_signals do |signals|
+        @server.start
+        started&.call
+        wait_for_shutdown(@server, signals, lifeline)
+      ensure
+        @server.stop
+      end
+      return 0 unless abandoned?
+
+      SolidJobs.config.logger.error("SolidJobs ends with status 1 because of #{@server.abandoned.join(", ")}")
+      1
+    end
+
+    def with_signals
+      read_io, write_io = IO.pipe
+      handlers = install_signal_handlers(write_io)
+      yield read_io
+    ensure
+      handlers&.each { |signal, handler| Signal.trap(signal, handler) }
+      read_io&.close
+      write_io&.close
+    end
+
     # The application reads it while it loads.
     def apply_environment
       ENV["RAILS_ENV"] = ENV["RACK_ENV"] = @options[:environment] if @options[:environment]
@@ -89,6 +107,7 @@ module SolidJobs
       values = values.fetch(@options[:environment], values) if @options[:environment]
       @options[:concurrency] ||= values["concurrency"]
       @options[:timeout] ||= values["timeout"]
+      @options[:processes] ||= values["processes"]
       @options[:redis_execution_mode] ||= values["redis_execution_mode"]
       if @options[:channels].empty?
         @options[:channels] = Array(values["channels"]).map { |value| channel(value) }
@@ -134,9 +153,12 @@ module SolidJobs
     # Until a signal, or until the server no longer runs. The application has then
     # stopped it, or a part of it has ended by itself. The server cannot replace this
     # part: the process ends, and its supervisor starts another one.
-    def wait_for_shutdown(server, read_io)
+    def wait_for_shutdown(server, read_io, lifeline = nil)
       while server.running?
-        if IO.select([read_io], nil, nil, 0.5)
+        ready, = IO.select([read_io, lifeline].compact, nil, nil, 0.5)
+        return if ready&.include?(lifeline)
+
+        if ready
           signal = read_io.gets&.strip
           return if handle_signal(server, signal)
         end
