@@ -47,7 +47,10 @@ class FreezingJob
   def execute_task
     first = !Saying.said?("frozen")
     Saying.say("frozen")
-    Process.kill("STOP", Process.pid) if first
+    if first
+      Process.kill("STOP", Process.pid)
+      sleep # on Linux, this thread can go on for a moment
+    end
     Saying.say("thawed")
   end
 end
