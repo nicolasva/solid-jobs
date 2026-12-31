@@ -90,6 +90,7 @@ channels, its retries and its planned jobs are empty: Sidekiq does not read them
 | A process is killed during a job | the job is lost | it runs again: at once with `--processes`, after some 15 to 60 seconds without it |
 | A job that kills its process each time | lost at the first time | set aside after `max_crashes` (3) returns |
 | An error that `retry_on` does not catch | 25 more attempts | 25 more attempts, `config.default_task_options = {max_failures: 25}` |
+| Arguments of the next attempt | those that were published; with `retry_on`, those that the job has now | the same |
 | After the last attempt | dead set | `SolidJobs::DiscardedTasks`, for 180 days and at most 10,000 jobs |
 | Processor time of the program itself | one exchange with Redis for each job | two, because the end of the job is confirmed |
 | `priority` of Active Job | not used | not used |

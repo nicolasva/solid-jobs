@@ -33,6 +33,8 @@ File.write("#{PLACE}/more.rb", <<~RUBY)
   require "#{Dir.pwd}/test/rails/application/config/environment"
   SolidJobs.config.max_crashes = nil # each job may meet as many deaths as this script causes
   SolidJobs.config.frozen_process_timeout = 6
+  SolidJobs.config.retry_base_delay = 0.2 # FragileTask and FragileJob
+  SolidJobs.config.retry_max_delay = 2
   SolidJobs.config.reliable_fetch = false if ENV["CONTROL"] # then a job is lost with its process
 RUBY
 start = -> { CliProcess.solid_jobs("--require", "#{PLACE}/more.rb", "--processes", "3", "--concurrency", "5").start }
@@ -46,7 +48,11 @@ publisher = Thread.new do
   until @enough
     begin
       ActiveJob::Base.descendants
-      CopyingJob.set(**(RANDOM.rand < 0.1 ? {wait: 0.5} : {})).perform_later(published) or next
+      case published % 10
+      when 0 then FragileJob.perform_later(*Fragile.arguments(published))
+      when 1, 2 then FragileTask.enqueue(*Fragile.arguments(published))
+      else CopyingJob.set(**(RANDOM.rand < 0.1 ? {wait: 0.5} : {})).perform_later(published)
+      end
       published += 1
     rescue SolidRedis::Error, SolidJobs::Error
       published += 1 # its outcome is unknown: this number may have no row
@@ -96,7 +102,8 @@ rows = db.exec("SELECT value::int, count(*) FROM notes WHERE name = 'copied' GRO
 missing = (0...published).to_a - rows.keys - (@unknown || [])
 left = waiting.call
 discarded = SolidJobs.redis_pool.call("ZCARD", SolidJobs::Keyspace::DISCARDED)
-kept = missing.empty? && left.zero? && discarded.zero? && !rows.empty?
+corrupted = Integer(db.exec("SELECT count(*) FROM notes WHERE name = 'corrupted'").getvalue(0, 0))
+kept = missing.empty? && left.zero? && discarded.zero? && corrupted.zero? && !rows.empty?
 puts "#{kept ? "each job has run" : "VIOLATED"}: #{RUBY_VERSION} seed #{seed} published #{published}, unknown #{(@unknown || []).size}, missing #{missing.size} #{missing.first(3)}, " \
-  "run more than once #{rows.count { |_, times| times > 1 }}, waiting #{left}, discarded #{discarded}, faults #{faults}, first processes MB #{memory.first} -> #{memory.last}"
+  "run more than once #{rows.count { |_, times| times > 1 }}, waiting #{left}, discarded #{discarded}, changed arguments #{corrupted}, faults #{faults}, first processes MB #{memory.first} -> #{memory.last}"
 exit kept

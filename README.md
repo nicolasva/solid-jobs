@@ -191,6 +191,12 @@ override, or if it raises or returns a delay that is not finite, SolidJobs uses
 capped exponential backoff with equal jitter. If `after_final_failure` raises, the
 error is logged and the task is discarded as usual.
 
+**Each attempt receives the arguments that were published**, also when the attempt before has
+changed them, nested values included. `retry_delay`, `after_final_failure` and the discarded task
+have them too. The other fields that an interceptor adds to the envelope are kept. To remember how
+far a task has come, write it to your database. With Active Job, `retry_on` is different: Rails
+publishes a new job, with the arguments as the job has left them.
+
 Whatever a task raises only makes this task fail, also `NotImplementedError`, an
 endless recursion or `exit`. Do not call `Thread.exit` in a task: it ends its Engine,
 and with it the server.

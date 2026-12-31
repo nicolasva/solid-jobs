@@ -37,6 +37,8 @@ File.write("#{PLACE}/more.rb", <<~RUBY)
   Rails.logger.level = ActiveJob::Base.logger.level = :warn
   SolidJobs.config.max_crashes = nil # each job may meet as many deaths as this script causes
   SolidJobs.config.frozen_process_timeout = 6
+  SolidJobs.config.retry_base_delay = 0.2 # FragileTask and FragileJob
+  SolidJobs.config.retry_max_delay = 2
   # Fails twice, then works: the retries of Active Job.
   class FlakyJob < CopyingJob
     retry_on ZeroDivisionError, wait: ->(_) { 0.2 }, attempts: 3
@@ -107,9 +109,14 @@ until now > ends
   publisher = Thread.new do
     next_time = now
     while now < round_ends
-      job = (published % 10).zero? ? FlakyJob : CopyingJob
+      later = (published % 7).zero? ? {wait: 1} : {}
       begin
-        job.set(**((published % 7).zero? ? {wait: 1} : {})).perform_later(published)
+        case published % 10
+        when 0 then FlakyJob.set(**later).perform_later(published)
+        when 1 then FragileJob.set(**later).perform_later(*Fragile.arguments(published))
+        when 2, 3 then FragileTask.enqueue(*Fragile.arguments(published))
+        else CopyingJob.set(**later).perform_later(published)
+        end
       rescue SolidRedis::Error, SolidJobs::Error
         unknown << published
       end
@@ -129,15 +136,16 @@ until now > ends
   missing = (0...published).to_a - rows.keys - unknown
   left = waiting
   discarded = redis("ZCARD", SolidJobs::Keyspace::DISCARDED)
+  corrupted = DATABASE.exec("SELECT value FROM notes WHERE name = 'corrupted'").column_values(0)
   repeated = rows.count { |_, times| times > 1 }
   calm_pids ||= [@calm.pid, *children(@calm)].sort
   touched = calm_pids != [@calm.pid, *children(@calm)].sort
-  good = missing.empty? && left.zero? && discarded.zero? && !touched && faults[:STOP_TIMED_OUT].zero?
+  good = missing.empty? && left.zero? && discarded.zero? && corrupted.empty? && !touched && faults[:STOP_TIMED_OUT].zero?
   bad += 1 unless good
   total += published
   twice += repeated
   puts "#{Time.now.strftime("%d %H:%M")} round #{number} #{good ? "good" : "VIOLATED"}: published #{published}, unknown #{unknown.size}, missing #{missing.size} #{missing.first(3)}, " \
-    "more than once #{repeated}, left #{left}, discarded #{discarded}, calm server #{touched ? "HAS CHANGED" : ""} MB/files #{state}, " \
+    "more than once #{repeated}, left #{left}, discarded #{discarded}, changed arguments #{corrupted.size} #{corrupted.first}, calm server #{touched ? "HAS CHANGED" : ""} MB/files #{state}, " \
     "Redis #{redis("INFO", "memory")[/used_memory:(\d+)/, 1].to_i / 1024} KB #{redis("DBSIZE")} keys, #{faults}"
   unless left.zero?
     puts "  left: #{redis("ZRANGE", "solid_jobs:retries", 0, 2)} #{redis("LRANGE", "solid_jobs:channel:default", 0, 2)} #{redis("KEYS", "solid_jobs:node:*:claimed:*")}"

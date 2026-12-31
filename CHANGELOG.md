@@ -29,10 +29,11 @@ Upgrade if some of your channels are on SolidEngine.
 - An answer that is cut short is refused. A push could be reported as a duplicate for it.
 - **SolidJobs can be loaded after Active Job or Rails.** `require "solid_jobs"` failed there with
   ``undefined method `config'``: a Rails application whose Gemfile loads it did not start.
-- **A job of Active Job that fails is tried again with what was published.** Active Job counts the
-  errors in the data that it receives, and SolidJobs stored them so: after an error that `retry_on`
-  could not handle, such as a silent Redis, the next attempts could be refused too soon. An
-  argument that the job had changed came back changed. On the channels of Redis only.
+- **Each attempt starts from the arguments that were published**, nested arrays, hashes and strings
+  included. On the channels of Redis, a task that changed its arguments and then failed was stored
+  with the changed ones: the next attempt received them, and so did `RetryTasks` and
+  `DiscardedTasks`. An amount could be added twice. A job of Active Job could be discarded too
+  soon, because Active Job counts its errors there. See "Changed" below.
 - **A task in a thread that raises `Interrupt` or another signal itself only fails**, as in a
   Ractor. It ended its server. The signals of the system still stop the server: Ruby raises them in
   the main thread, where no task runs.
@@ -71,6 +72,16 @@ Upgrade if some of your channels are on SolidEngine.
 
 ### Changed
 
+- **What a task, an interceptor or a callback writes into `envelope["arguments"]` is no longer kept
+  for the next attempt**, on Redis. A task that used it to remember how far it had come must write
+  that somewhere else, for example in its database. The number of failures, the last error, the
+  times, `retry_channel` and the other fields that an interceptor adds to the envelope are kept as
+  before. An interceptor that decrypts the arguments in place no longer leaves them decrypted in
+  Redis. Tasks that already wait for a retry start from what is stored now.
+- `retry_delay` and `after_final_failure` receive the published arguments, on both backends. They
+  received what the task had left. The jobs on SolidEngine were already run again as published.
+- `retry_on` and `retry_job` of Active Job do not change: Rails publishes a new job there, with the
+  arguments as the job has left them, like with every other adapter.
 - `timeout:` of a SolidEngine backend (5 seconds by default) is the limit of a whole request,
   connection included. It was the longest silence between two parts of an answer.
 - A SolidEngine backend with a wrong address scheme is refused when it is built, no longer at

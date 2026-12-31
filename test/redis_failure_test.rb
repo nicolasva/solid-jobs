@@ -129,6 +129,39 @@ class SpoilingJob < CountedFailingJob
   end
 end
 
+# Changes everything that it can reach in its arguments, then fails. Its callbacks do the same.
+class ChangingJob < CountedFailingJob
+  SEEN = Queue.new
+
+  retry_delay { |failure_count, _error, envelope| note("delay #{failure_count}", envelope["arguments"]) && 60 }
+  after_final_failure { |envelope, _error| note("final #{envelope["failure_count"]}", envelope["arguments"]) }
+
+  def self.note(place, arguments)
+    SEEN << [place, JSON.generate(arguments)]
+    list, hash, text = arguments
+    list.first << 2
+    list << "more"
+    hash["deep"]["list"].clear
+    hash["deep"]["text"] << "!"
+    hash.delete("key")
+    text.replace("other")
+    arguments << "one more"
+  end
+
+  def execute_task(*arguments)
+    self.class.note("run", arguments)
+    super()
+  end
+end
+
+class ReadingInterceptor
+  def around(execution)
+    execution.envelope["tenant"] = {"name" => "acme"}
+    execution.envelope["arguments"].first << "readable"
+    yield
+  end
+end
+
 class AnyArgumentsJob < CountedJob
   def execute_task(*) = super()
 end
@@ -436,6 +469,85 @@ class RedisFailureTest < Minitest::Test
       end
       @control.clear
     end
+  end
+
+  # The arguments of ChangingJob.
+  CHANGED = [[[1]], {"key" => 1.5, "deep" => {"list" => [nil, true], "text" => "caf\u00E9"}}, "text"].freeze
+
+  # Each attempt starts from what was published. What SolidJobs counts goes on.
+  def test_a_failed_job_is_tried_again_with_the_arguments_that_were_published
+    ChangingJob::SEEN.clear
+    id = publish("ChangingJob", *CHANGED, max_failures: 2)
+    first_failure = nil
+    [[RETRIES, 1], [RETRIES, 2], [DISCARDED, 3]].each do |set, failure_count|
+      start_engine
+      wait_until { settled? && stored(set).any? }
+      stop_engine
+      @control.clear
+      job = stored(set).first
+      first_failure ||= job["first_failed_ms"]
+
+      assert_equal [id, CHANGED, failure_count, first_failure, "RuntimeError"],
+        job.values_at("id", "arguments", "failure_count", "first_failed_ms", "exception_type")
+      next if set == DISCARDED
+
+      raw = @direct.call("ZRANGE", RETRIES, 0, 0).first # as the scheduler does
+      @direct.call("ZREM", RETRIES, raw)
+      @direct.call("LPUSH", CHANNEL, raw)
+    end
+
+    seen = Array.new(ChangingJob::SEEN.size) { ChangingJob::SEEN.pop }
+    assert_equal ["run", "delay 1", "run", "delay 2", "run", "final 3"], seen.map(&:first)
+    assert_equal [JSON.generate(CHANGED)], seen.map(&:last).uniq
+    assert_equal 3, runs
+  end
+
+  def test_the_arguments_are_kept_when_redis_loses_a_reply_or_refuses_the_retry
+    lost = publish("ChangingJob", *CHANGED, max_failures: 1)
+    @proxy.drop_next_response_for_argument!(RETRIES)
+    start_engine
+    wait_until { settled? }
+
+    assert_equal [[lost, CHANGED]], stored(RETRIES).map { |job| job.values_at("id", "arguments") }
+    stop_engine
+    @control.clear
+    @direct.call("DEL", RETRIES)
+    refused = publish("ChangingJob", *CHANGED, max_failures: 1)
+    refuse_when("job.failed") { start_engine }
+    sleep 0.3
+    accept_writes
+    wait_until { settled? }
+
+    assert_equal [[refused, CHANGED, 1]], stored(RETRIES).map { |job| job.values_at("id", "arguments", "failure_count") }
+    assert_equal 2, runs
+  end
+
+  # What an interceptor adds to the job stays. What it does to the arguments, such as a
+  # secret that it makes readable, only concerns this attempt.
+  def test_an_interceptor_can_change_the_job_but_not_the_stored_arguments
+    @config.execute_interceptors.use(ReadingInterceptor)
+    publish("SpoilingJob", ["secret"], "number", max_failures: 1)
+    start_engine
+    wait_until { settled? }
+
+    job = stored(RETRIES).first
+    assert_equal [["secret"], "number"], job["arguments"]
+    assert_equal({"name" => "acme"}, job["tenant"])
+  end
+
+  # A program that takes its jobs itself.
+  def test_the_adapter_of_redis_gives_a_job_back_with_its_arguments
+    id = publish("ChangingJob", *CHANGED)
+    backend = SolidJobs::Backends::Redis.new(config: @config)
+    claim = backend.claim("default")
+    ChangingJob.note("run", claim.envelope["arguments"])
+    claim.envelope["tenant"] = "acme"
+    backend.retry_job(claim, delay: 5)
+
+    assert_equal [[id, CHANGED, "acme"]], stored(RETRIES).map { |job| job.values_at("id", "arguments", "tenant") }
+    assert_empty ready
+  ensure
+    backend&.close
   end
 
   # What the Engine tells the heartbeat about a job has one level more than the job. JSON

@@ -8,7 +8,7 @@ module SolidJobs
     OUTCOME = %w[channel exception_message exception_type first_failed_ms last_failed_ms failure_count].freeze
 
     def call
-      payload = @payload.dup
+      payload = Utilities.restore_arguments(@payload.dup, @published)
       now = Time.now
       now_ms = Utilities.realtime_milliseconds
       failure_count = Integer(payload["failure_count"], exception: false).to_i + 1
@@ -103,13 +103,17 @@ module SolidJobs
     # retried or discarded.
     def call_task(payload, name, *arguments)
       task = resolve_task(payload)
-      ForkGuard.call { task.public_send(name, *arguments) } if task.respond_to?(name)
+      return unless task.respond_to?(name)
+
+      ForkGuard.call { task.public_send(name, *arguments) }
     rescue ApplicationFailure => error
       @config.logger.error(
         "SolidJobs: #{name} of #{payload["task"]} failed for job #{payload["id"]}: " \
         "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}",
       )
       nil
+    ensure
+      Utilities.restore_arguments(payload, @published) # the callback has received them too
     end
 
     # nil if there is no such class, or if its file cannot be loaded.
@@ -119,7 +123,7 @@ module SolidJobs
       nil
     end
 
-    # The code of the application can have put into the envelope what JSON refuses,
+    # An interceptor or a callback can have put into the envelope what JSON refuses,
     # such as bytes that are no text. The job is then stored as it was published.
     def encode(payload)
       JSON.generate(payload)

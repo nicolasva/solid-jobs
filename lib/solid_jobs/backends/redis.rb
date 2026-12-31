@@ -49,7 +49,7 @@ module SolidJobs
 
       def retry_job(claim, delay: nil)
         delay ||= 0
-        payload = claim.envelope.merge("channel" => claim.channel)
+        payload = Utilities.restore_arguments(claim.envelope.merge("channel" => claim.channel), claim.payload)
         Utilities.idempotent_call(
           @config.redis_pool, "ZADD", Keyspace::RETRIES, Time.now.to_f + delay, JSON.generate(payload),
         )

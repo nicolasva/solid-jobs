@@ -281,6 +281,23 @@ class SolidEngineReliabilityTest < Minitest::Test
 
   # The next job still runs, although there is a single worker, and the worker still
   # hears the stop: on Ruby 3.4, `require` made the Ractor deaf, see SolidJobs::Orders.
+  def test_each_attempt_and_each_callback_receives_what_was_published
+    start_server
+    arguments = [{"list" => [[1]], "text" => "a"}]
+    %w[ractor thread].each do |mode|
+      File.write(@log, "")
+      start_worker("RELIABILITY_MODE" => mode)
+      id = SecureRandom.uuid
+      client.enqueue({"id" => id, "task" => "ChangingTask", "arguments" => arguments, "channel" => "rel", "max_failures" => 1}, max_attempts: 5)
+      wait_for(message: "the last attempt, #{mode}") { log_lines.any? { |line| line.include?("final") } }
+
+      assert_equal ["run", "delay 1", "run", "delay 2", "final"].map { |place| "#{place} #{JSON.generate(arguments)}" },
+        log_lines.map { |line| line.split(" ", 2).last }, mode
+      kill(@pids.last, "TERM")
+      reap(@pids.pop)
+    end
+  end
+
   def test_a_file_that_cannot_be_loaded_does_not_end_the_worker
     start_server
     %w[ractor thread].each.with_index(1) do |mode, round|

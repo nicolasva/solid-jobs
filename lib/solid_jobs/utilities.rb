@@ -35,6 +35,15 @@ module SolidJobs
       Ractor.make_shareable(copied)
     end
 
+    # A task can change its arguments, and an interceptor those of a task, also deep inside.
+    # The next attempt starts from what was published all the same: they are read again from
+    # the text of the job, only once it has failed. The other fields stay as they are.
+    def restore_arguments(envelope, published)
+      original = published ? JSON.parse(published) : {}
+      envelope["arguments"] = original["arguments"] if original.key?("arguments")
+      envelope
+    end
+
     def constantize(name)
       name.split("::").reject(&:empty?).reduce(Object) { |scope, part| scope.const_get(part, false) }
     end

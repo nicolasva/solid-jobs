@@ -321,6 +321,21 @@ Delivery stays at-least-once. After a long outage, a task can still run again:
 - Redis had stored the retry but its reply was lost, and the outage was longer than
   the retry delay: the retry may already have been promoted when it is stored again.
 
+## What the next attempt receives
+
+The arguments of a task are ordinary objects, and a task can change them. When it fails, SolidJobs
+reads `arguments` again from the exact text that was reserved, before it decides and after each
+callback. The task that is stored, retried or discarded therefore has the arguments that were
+published, also in nested values. All other fields are those of the envelope at that moment:
+`failure_count`, `first_failed_ms`, `last_failed_ms`, the error, the channel, and what an
+interceptor has added.
+
+A task that succeeds pays nothing for it. SolidEngine keeps the published bytes itself. When a
+server crashes, or when Redis does not answer at the end of an attempt, the claim still holds the
+published text: the task runs again from there too.
+
+`retry_on` of Active Job publishes a new job. Rails writes the arguments then, as they are now.
+
 ## Scheduled and retrying tasks
 
 Planned (`solid_jobs:planned`) and retrying (`solid_jobs:retries`) tasks are

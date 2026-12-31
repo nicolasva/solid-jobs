@@ -29,6 +29,23 @@ class MissingFileTask < ReliabilityTask
   def execute_task(*) = require("a_file_that_does_not_exist")
 end
 
+# Changes its arguments and fails, twice. Says what it and its callbacks have received.
+class ChangingTask < ReliabilityTask
+  retry_delay { |attempt, _error, envelope| say("delay #{attempt}", envelope["arguments"]) && 0.05 }
+  after_final_failure { |envelope, _error| say("final", envelope["arguments"]) }
+
+  def self.say(place, arguments)
+    new.send(:log, "#{place} #{JSON.generate(arguments)}")
+    arguments.first["list"] << "more"
+    arguments.first["text"] << "!"
+  end
+
+  def execute_task(*arguments)
+    self.class.say("run", arguments)
+    raise "a failure"
+  end
+end
+
 # Forks without a block. The new process leaves the task in one of three ways, and
 # the task waits for its end.
 class ForkingTask < ReliabilityTask

@@ -163,18 +163,22 @@ module SolidJobs
       # The seconds before the next attempt, nil if there is none.
       def next_attempt(claim, envelope, error)
         task = resolve_task(envelope)
-        decision = call_task(envelope, task, :retry_delay_callback, claim.attempt, error, envelope)
+        decision = call_task(claim, envelope, task, :retry_delay_callback, claim.attempt, error, envelope)
         if retry_allowed?(envelope, claim.attempt) && !%i[drop archive].include?(decision)
           return usable_delay(envelope, decision) || backoff(claim.attempt)
         end
 
-        call_task(envelope, task, :final_failure_callback, envelope, error) if decision != :drop
+        call_task(claim, envelope, task, :final_failure_callback, envelope, error) if decision != :drop
         nil
       end
 
       # The code of the application cannot keep the job from being settled.
-      def call_task(envelope, task, name, *arguments)
-        ForkGuard.call { task.public_send(name, *arguments) } if task.respond_to?(name)
+      def call_task(claim, envelope, task, name, *arguments)
+        return unless task.respond_to?(name)
+
+        # The engine keeps the job as it was published. The callbacks receive it so too.
+        Utilities.restore_arguments(envelope, claim.payload) if claim.respond_to?(:payload)
+        ForkGuard.call { task.public_send(name, *arguments) }
       rescue ApplicationFailure => error
         log(:error, "SolidJobs: #{name} of #{envelope["task"]} failed for job #{envelope["id"]}: " \
                     "#{error.class}: #{Utilities.readable_text(Utilities.error_message(error))}")

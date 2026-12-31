@@ -164,6 +164,17 @@ class RailsApplicationTest < Minitest::Test
     assert_equal ["text!"], values("edited").uniq
   end
 
+  # `retry_on` publishes the job anew: Rails takes the arguments as the job has left them, with
+  # each adapter. A job can count on it, so SolidJobs does not change it.
+  def test_retry_on_publishes_the_arguments_that_the_job_has_now
+    EditingAgainJob.perform_later("text")
+    start
+    wait_until { retries.size == 1 }
+
+    assert_equal ["text!", "text!!"], values("edited again")
+    assert_equal ["text!"], retries.first["arguments"].first["arguments"], "what `retry_on` had published"
+  end
+
   def test_a_job_that_is_enqueued_in_a_transaction_can_wait_for_its_commit
     waiting = Class.new(CopyingJob) { self.enqueue_after_transaction_commit = true }
     Object.const_set(:WaitingCopyJob, waiting)
