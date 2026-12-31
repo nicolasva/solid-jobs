@@ -116,11 +116,18 @@ end
 def done = redis("GET", "done").to_i
 def waiting = redis("LLEN", "solid_jobs:channel:default") + redis("LLEN", "queue:default")
 def failures = redis("ZCARD", SolidJobs::Keyspace::RETRIES) + redis("ZCARD", "retry")
+# The seconds of processor that the server has used since its start: another program that loads the machine changes it little.
+def cpu
+  processes_of_server.sum do |pid|
+    if File.exist?("/proc/#{pid}/stat") then File.read("/proc/#{pid}/stat").split(") ").last.split.values_at(11, 12).sum(&:to_i) / 100.0
+    else `ps -o time= -p #{pid}`.strip.split(":").map(&:to_f).then { |m, s| (m.to_f * 60) + s.to_f }
+    end
+  end
+end
 def idle_cpu
-  cpu = -> { processes_of_server.sum { |pid| `ps -o time= -p #{pid}`.strip.split(":").map(&:to_f).then { |m, s| m.to_f * 60 + s.to_f } } }
-  before = cpu.call
+  before = cpu
   sleep 5
-  ((cpu.call - before) / 5 * 100).round(1)
+  ((cpu - before) / 5 * 100).round(1)
 end
 
 KINDS = {threads: [1, 10], processes: [4, 3], warm: [4, 1], sidekiq: [1, 10]}.slice(*ENV.fetch("KINDS", "threads,processes,warm,sidekiq").split(",").map(&:to_sym)).freeze
@@ -130,7 +137,7 @@ if what.include?("speed")
   [[:threads, 1, 10], [:processes, 2, 10], [:processes, 4, 10], [:sidekiq, 1, 10], [:sidekiq, 4, 10], [:warm, 4, 1], [:warm, 12, 1]].select { |kind, _| KINDS.key?(kind) }.each do |kind, processes, threads|
     start_server(kind, processes, threads)
     idle = ENV["IDLE"] ? idle_cpu : 0
-    speeds = [[Nothing, 15_000], [Waits, 1500], [Computes, 1000]].select { |job, _| ENV.fetch("JOBS", "nothing,waits,computes").include?(job.name.downcase) }.map do |job, number|
+    speeds = [[Nothing, 10_000], [Waits, 1500], [Computes, 500]].select { |job, _| ENV.fetch("JOBS", "nothing,waits,computes").include?(job.name.downcase) }.map do |job, number|
       redis("DEL", "done")
       ActiveJob.perform_all_later(Array.new(50) { |n| job.new(n) }) # warms up
       wait { done == 50 }
@@ -142,10 +149,11 @@ if what.include?("speed")
       wait { done > 50 + (number / 20) }
       started = now
       before = done
+      used = cpu
       wait(120) { done == number + 50 }
-      [job.name.downcase, ((done - before) / (now - started)).round]
+      [job.name.downcase, ((done - before) / (now - started)).round, (cpu - used) * 1000 / (number + 50 - before)]
     end
-    puts format("speed   %-9s %2d x %-2d | #{speeds.map { |name, speed| format("%s %5d jobs/s", name, speed) }.join(" | ")} | %4d MB | idle %4.1f %% CPU | retries %d", kind, processes, threads, memory, idle, failures)
+    puts format("speed   %-9s %2d x %-2d | #{speeds.map { |name, speed, cost| format("%s %5d jobs/s, %5.2f ms of CPU", name, speed, cost) }.join(" | ")} | %4d MB | idle %4.1f %% CPU | retries %d", kind, processes, threads, memory, idle, failures)
     stop_server
   end
 end

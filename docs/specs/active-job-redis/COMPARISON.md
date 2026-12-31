@@ -22,9 +22,17 @@
 | the two other jobs of this process | run again | lost | run again | not tried |
 | stop with jobs of 30 s, limit of 5 s | 5 s, jobs given back | 5 s, jobs given back | 5 s, jobs given back | not tried |
 
-- **The same speed for real jobs.** The differences are within those of two runs of the same program. For jobs that do nothing, four processes of Sidekiq were faster, and the figures vary by two.
+- **About the same speed for real jobs on macOS**: the differences are within those of two runs of the same program.
+- **SolidJobs itself costs a little more.** The machine was too loaded for reliable speeds on Linux, where most of them were in favour of Sidekiq. The processor time of each job depends less on the load:
+
+| Processor time for each job, 1 x 10 | SolidJobs, macOS | Sidekiq, macOS | SolidJobs, Linux | Sidekiq, Linux |
+|---|---:|---:|---:|---:|
+| does nothing | 0.58 to 0.61 ms | 0.49 to 0.51 ms | 1.56 to 1.65 ms | 1.04 to 1.15 ms |
+| waits 20 ms for PostgreSQL | 0.94 to 0.99 ms | 0.75 to 0.90 ms | 1.95 to 2.27 ms | 1.75 to 1.76 ms |
+
+  It counts for an application with thousands of very short jobs in a second, not for one whose jobs last some milliseconds. The speed on Linux has to be measured again on a quiet machine before anything is announced.
 - **No job lost with its process.** The free version of Sidekiq takes a job out of Redis before it runs it. SolidJobs keeps it until its end. The price is that it can run twice.
-- `--processes` does not save memory on macOS. On Linux, the prototype took 138 MB for 4 x 10, and 63 MB for one process.
+- Memory of four processes on Linux: 151 to 157 MB with `--processes 4`, 220 to 222 MB with four processes of Sidekiq. On macOS, `--processes` saves none.
 
 ## Qualified with a real Rails application
 
@@ -55,4 +63,4 @@ They stay what they are for the tasks that use them today.
 
 ## Not done
 
-Runs of several hours; Linux on x86-64; the checks on GitHub; a publication of `perform_all_later` in one request; `--processes` with Ractors. A job that raises `Interrupt` itself ends its server, as with SolidEngine in threads.
+Runs of several hours; Linux on x86-64; the speed on a quiet Linux machine; the checks on GitHub; a publication of `perform_all_later` in one request; `--processes` with Ractors. A job that raises `Interrupt` itself ends its server, as with SolidEngine in threads.
