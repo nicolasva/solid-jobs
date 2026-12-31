@@ -6,6 +6,19 @@ module SolidJobs
   class Executor
     Execution = Data.define(:task, :envelope)
 
+    class << self
+      # What the application wants around each job that runs in a thread of the main
+      # Ractor. The railtie gives the reloader of Rails: a job finds the present code, and
+      # leaves neither a connection to the database nor CurrentAttributes to the next one.
+      attr_writer :surroundings
+
+      def in_application(&work)
+        return yield unless Ractor.current.equal?(Ractor.main) && @surroundings
+
+        @surroundings.call(work)
+      end
+    end
+
     attr_reader :config
 
     def initialize(redis_config:, config: nil)

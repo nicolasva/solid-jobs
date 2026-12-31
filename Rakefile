@@ -11,11 +11,17 @@ Rake::TestTask.new do |task|
       "test/stress/**/*_test.rb",
       "test/stress_long_test.rb",
       "test/soak_test.rb",
+      "test/rails/**/*_test.rb",
     )
   task.warning = true
 end
 
 namespace :test do
+  desc "A real Rails application in threads: needs BUNDLE_GEMFILE=gemfiles/rails_8.1.gemfile, PostgreSQL and Redis"
+  task :rails do
+    ruby "-Ilib", "test/rails/rails_application_test.rb"
+  end
+
   desc "The same tests, with config.redis_execution_mode = :thread in each server"
   task :threads do
     ENV["RUBYOPT"] = "#{ENV["RUBYOPT"]} -r#{File.expand_path("test/support/redis_threads.rb", __dir__)}".strip

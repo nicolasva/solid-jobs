@@ -119,7 +119,7 @@ module SolidJobs
         Instrumentation.emit(@config, :started, envelope, **attributes)
         started = monotonic
         begin
-          @executor.execute(envelope)
+          Executor.in_application { @executor.execute(envelope) }
         rescue ApplicationFailure => error
           @failed += 1
           details = {**attributes, error_class: error.class.name, error_message: Utilities.error_message(error)}
@@ -150,7 +150,7 @@ module SolidJobs
 
       # Mirrors FailurePolicy: retry with backoff while allowed, then discard.
       def handle_failure(claim, envelope, error, details)
-        delay = next_attempt(claim, envelope, error)
+        delay = Executor.in_application { next_attempt(claim, envelope, error) }
         if delay
           confirmed = settle(claim) { @backend.retry_job(claim, delay: delay) }
           Instrumentation.emit(@config, :retry_scheduled, envelope, **details) if confirmed

@@ -10,6 +10,10 @@ if defined?(Rails::Railtie)
           require "active_job/queue_adapters/solid_jobs_adapter"
         end
       end
+
+      initializer "solid_jobs.reloader" do |app|
+        Executor.surroundings = ->(work) { app.reloader.wrap(&work) }
+      end
     end
   end
 end

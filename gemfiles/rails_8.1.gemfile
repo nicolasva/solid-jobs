@@ -1,0 +1,16 @@
+# frozen_string_literal: true
+
+# For `rake test:rails`: a real application. The gem itself depends on none of these.
+source "https://rubygems.org"
+
+%w[base-service callback-collection solid-redis solid-resp-ractor].each do |name|
+  local = File.expand_path("../../#{name}", __dir__)
+  gem name, path: local if File.directory?(local)
+end
+
+gemspec path: ".."
+gem "railties", "~> 8.1.0"
+gem "activejob", "~> 8.1.0"
+gem "activerecord", "~> 8.1.0"
+gem "actionmailer", "~> 8.1.0"
+gem "pg", "~> 1.5"

@@ -20,9 +20,9 @@ module ActiveJob
         end
       end
 
-      def stopping?
-        false
-      end
+      # A job with steps (ActiveJob::Continuable, Rails 8.1) then ends after the present one,
+      # and goes on in another server.
+      def stopping? = SolidJobs::Conductor.stopping?
 
       private
 

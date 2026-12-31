@@ -93,7 +93,7 @@ module SolidJobs
             interruptible do
               Instrumentation.emit(@config, :started, envelope, **attributes)
               started_at = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC)
-              @executor.execute(envelope)
+              Executor.in_application { @executor.execute(envelope) }
             end
           rescue ApplicationFailure => error
             duration = ::Process.clock_gettime(::Process::CLOCK_MONOTONIC) - started_at
@@ -156,22 +156,24 @@ module SolidJobs
           error_class: error.class.name,
           error_message: Utilities.error_message(error),
         )
-        FailurePolicy.call(
-          config: @config,
-          payload: envelope,
-          error: error,
-          telemetry_attributes: attributes,
-          published: claim.payload,
-          settle: lambda do |&write|
-            Thread.handle_interrupt(HALT_LATER) do
-              settle(claim) do
-                progress = :writing
-                write.call
-                progress = :written
+        Executor.in_application do # the task has callbacks
+          FailurePolicy.call(
+            config: @config,
+            payload: envelope,
+            error: error,
+            telemetry_attributes: attributes,
+            published: claim.payload,
+            settle: lambda do |&write|
+              Thread.handle_interrupt(HALT_LATER) do
+                settle(claim) do
+                  progress = :writing
+                  write.call
+                  progress = :written
+                end
               end
-            end
-          end,
-        )
+            end,
+          )
+        end
       end
     rescue ExecutionHalt
       raise if progress == :deciding

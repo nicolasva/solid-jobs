@@ -8,6 +8,12 @@ module SolidJobs
     # considered stuck.
     STOP_GRACE = 5.0
 
+    class << self
+      # Does a server of this process stop? For the jobs in its threads.
+      def stopping? = @stopping == true
+      attr_writer :stopping
+    end
+
     attr_reader :config, :identity, :ractors
 
     # The names of the components that the last #stop could not end, or that had
@@ -40,6 +46,7 @@ module SolidJobs
       raise Error, "Conductor cannot start again: #{abandoned.join(", ")} did not end as it should" if abandoned.any?
 
       @orders = Orders.new
+      warn_small_pools
       begin
         start_redis_components unless config.redis_channel_entries.empty?
         start_backend_workers
@@ -286,6 +293,7 @@ module SolidJobs
     end
 
     def stop_components
+      Conductor.stopping = true
       @backend_stop = true
       @orders.give(:stop)
       deadline = monotonic_time + config.shutdown_timeout + @stop_grace
@@ -309,6 +317,8 @@ module SolidJobs
       @orders.close if abandoned.empty?
       @abandoned |= ended_before
       results
+    ensure
+      Conductor.stopping = false
     end
 
     def stop_redis_threads(deadline)
@@ -475,6 +485,27 @@ module SolidJobs
         "SolidJobs: any job of Active Job in the channels of this server (#{config.redis_channel_entries.map(&:first).join(", ")}) " \
         "will fail, because Active Job does not run in a Ractor. Set config.redis_execution_mode = :thread, or give them other channels",
       )
+    end
+
+    # A job that finds no connection within `checkout_timeout` fails.
+    def warn_small_pools
+      return unless defined?(::ActiveRecord::Base)
+
+      threads = 0
+      threads += config.concurrency if config.redis_execution_mode == :thread && config.redis_channel_entries.any?
+      if config.execution_mode == :thread
+        threads += config.concurrency * config.engine_channel_entries.map { |channel, _| config.backend_name_for(channel) }.uniq.size
+      end
+      ::ActiveRecord::Base.connection_handler.connection_pool_list(:all).each do |pool|
+        next unless pool.size && pool.size < threads
+
+        config.logger.warn(
+          "SolidJobs: the pool of Active Record for the database #{pool.db_config.name.inspect} has #{pool.size} connections " \
+          "for #{threads} threads: jobs can fail for want of a connection. Give it at least #{threads} in database.yml",
+        )
+      end
+    rescue StandardError
+      nil # it never keeps a server from starting
     end
 
     RUBY34_MULTI_RACTOR_WARNING =

@@ -1,0 +1,17 @@
+default: &default
+  adapter: postgresql
+  host: <%= ENV.fetch("PGHOST") %>
+  username: owner
+  gssencmode: disable
+  pool: <%= ENV.fetch("POOL", 5) %>
+
+trial: &trial
+  primary:
+    <<: *default
+    database: postgres
+  archive:
+    <<: *default
+    database: archive
+
+development: *trial
+production: *trial
