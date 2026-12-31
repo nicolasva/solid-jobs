@@ -459,7 +459,7 @@ module SolidJobs
     end
 
     # What the thread returns. As for a Ractor, what has ended it becomes the cause of an
-    # ordinary error. An Interrupt that a job has raised would end this thread too.
+    # ordinary error. An Interrupt, from an instrumenter for example, would end this thread too.
     def join(thread)
       thread.value
     rescue Exception

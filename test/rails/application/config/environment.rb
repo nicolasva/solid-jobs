@@ -29,3 +29,9 @@ SolidJobs.configure do |config|
 end
 
 Rails.application.initialize!
+
+# A process that has connections before it forks.
+if ENV["USES_CONNECTIONS"]
+  Note.write("first process", SessionJob.sessions)
+  SolidJobs.config.on(:before_fork) { Note.write("before") }
+end

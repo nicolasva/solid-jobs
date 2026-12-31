@@ -29,6 +29,9 @@ Upgrade if some of your channels are on SolidEngine.
 - An answer that is cut short is refused. A push could be reported as a duplicate for it.
 - **SolidJobs can be loaded after Active Job or Rails.** `require "solid_jobs"` failed there with
   ``undefined method `config'``: a Rails application whose Gemfile loads it did not start.
+- **A task in a thread that raises `Interrupt` or another signal itself only fails**, as in a
+  Ractor. It ended its server. The signals of the system still stop the server: Ruby raises them in
+  the main thread, where no task runs.
 - `config.active_job.queue_adapter = :solid_jobs` is found by Rails, in the application and in the
   `solid-jobs` program. It was registered after Rails had looked for it. The README now says where
   the jobs of Active Job can run: in threads.

@@ -41,6 +41,12 @@ class InterruptingJob
   def execute_task = raise(Interrupt, "from the job")
 end
 
+class TerminatingJob
+  include SolidJobs::Task
+
+  def execute_task = raise(SignalException, "TERM")
+end
+
 # The new process ends where the job ends.
 class ForkingJob
   include SolidJobs::Task

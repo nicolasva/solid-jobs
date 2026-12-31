@@ -110,6 +110,41 @@ class ClusterTest < Minitest::Test
     assert_equal 1, said("ended").size
   end
 
+  # The whole machine was suspended, for example. Meanwhile another server has taken the job and
+  # done it: what the first ones say of it later is refused.
+  def test_servers_that_come_back_too_late_cannot_settle_the_job_of_another
+    start(2)
+    publish("WhereJob", 1)
+    wait_until { said("started").size == 1 }
+    frozen = [@command.pid, *workers]
+    frozen.each { |pid| Process.kill("STOP", pid) }
+    another_server_does_the_job
+    frozen.reverse_each { |pid| Process.kill("CONT", pid) }
+    wait_until { said("ended").size == 2 } # at least once
+    wait_until { log.include?("Claim fencing rejected stale completion") }
+
+    assert_settled_once
+    assert_end 0
+    assert_settled_once
+  end
+
+  # The first process kills its frozen one, whose job has another owner since.
+  def test_the_first_process_does_not_give_back_what_another_server_has_taken
+    start(1, env: {"FROZEN" => "6"})
+    publish("WhereJob", 1)
+    wait_until { said("started").size == 1 }
+    victim = workers.first
+    Process.kill("STOP", victim)
+    another_server_does_the_job
+    wait_until { log.include?("process #{victim} has ended") }
+    wait_until { redis("SCARD", NODES) == 1 && !workers.include?(victim) }
+    sleep 0.5
+
+    assert_equal 1, said("ended").size
+    assert_settled_once
+    assert_end 0
+  end
+
   # Without the first one, nobody would ever stop them.
   def test_the_processes_stop_when_the_first_one_has_gone
     start(2)
@@ -196,6 +231,27 @@ class ClusterTest < Minitest::Test
   end
 
   private
+
+  # As if the beats had expired: Redis then lets anybody take the job back.
+  def another_server_does_the_job
+    redis("SMEMBERS", NODES).each { |node| redis("DEL", SolidJobs::Keyspace.node(node)) }
+
+    assert_equal 1, SolidJobs::Recovery.call(config: @config).result
+    other = CliProcess.solid_jobs("--require", APPLICATION, "--redis-execution-mode", "thread", "--concurrency", "1", env: environment).start
+    wait_until { said("ended").size == 1 }
+    other.signal("TERM")
+
+    assert_equal 0, other.wait(timeout: 10).exitstatus
+  ensure
+    other&.cleanup
+  end
+
+  def assert_settled_once
+    assert_equal 0, redis("LLEN", SolidJobs::Keyspace.channel("default"))
+    assert_equal 0, redis("ZCARD", SolidJobs::Keyspace::RETRIES)
+    assert_empty redis("KEYS", "solid_jobs:node:*:claimed:*")
+    assert_operator redis("GET", SolidJobs::Keyspace::PROCESSED).to_i, :<=, 1
+  end
 
   def environment = {"REDIS_URL" => @config.redis_config.server_url}
 

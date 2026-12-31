@@ -63,4 +63,4 @@ They stay what they are for the tasks that use them today.
 
 ## Not done
 
-Runs of several hours; Linux on x86-64; the speed on a quiet Linux machine; the checks on GitHub; a publication of `perform_all_later` in one request; `--processes` with Ractors. A job that raises `Interrupt` itself ends its server, as with SolidEngine in threads.
+Runs of several hours; Linux on x86-64; the speed on a quiet Linux machine; the checks on GitHub; a publication of `perform_all_later` in one request; `--processes` with Ractors.

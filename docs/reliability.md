@@ -169,12 +169,14 @@ ended at its next task.
 **Almost nothing that a task does ends its Engine**, but these do:
 
 - it calls `Thread.exit`;
-- in a thread, on SolidEngine or on Redis, it raises `Interrupt` or another `SignalException` itself.
-  In a Ractor, this only makes the task fail (since 0.11.0): Ruby raises the signals in the
-  main Ractor;
 - it fails, and another program has published it with a number that Ruby reads but cannot
   write, such as `1e400`;
 - it takes all the memory, or makes Ruby itself crash. The whole process ends at once.
+
+A task that raises `Interrupt` or another `SignalException` itself only fails, like one that
+calls `exit`. Ruby raises the signals of the system in the main thread of the process, where no
+server runs a task: `TERM` still stops the server. Up to 0.12.0, such a task ended its server if it
+ran in a thread, on SolidEngine.
 
 The log names the task, except in the last case. If it does this each time, it goes to the
 discarded tasks, as follows.

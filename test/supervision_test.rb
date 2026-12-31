@@ -119,16 +119,6 @@ class SupervisionTest < Minitest::Test
     end
   end
 
-  # In a thread of the main Ractor, it can come from outside: it ends the worker. It must
-  # not cut the stop too, as if it concerned the main thread.
-  def test_an_interrupt_in_a_worker_thread_ends_the_command_with_its_status
-    start_solid_engine
-    start_command(env: {"ENGINE_URL" => @engine_url, "EXECUTION_MODE" => "thread"})
-    publish_to_solid_engine("InterruptingJob")
-
-    assert_match(/backend worker \d has ended by itself .*: Interrupt: from the job/, end_of_the_command.stdout)
-  end
-
   # A hook of the application receives the server, and can stop it later.
   def test_the_command_ends_without_an_error_when_the_application_has_stopped_the_server
     start_command(env: {"STOPS_THE_SERVER" => "true"})
@@ -141,7 +131,20 @@ class SupervisionTest < Minitest::Test
 
   # --- What does not end it -------------------------------------------------
 
-  # Ruby raises the signals in the main Ractor only.
+  # Ruby raises the signals in the main thread only, and no job runs there.
+  def test_a_signal_that_a_job_of_solid_engine_raises_only_ends_this_job
+    start_solid_engine
+    start_command("--concurrency", "1", env: {"ENGINE_URL" => @engine_url, "EXECUTION_MODE" => "thread"})
+    %w[InterruptingJob TerminatingJob].each { |job| publish_to_solid_engine(job) }
+    publish_to_solid_engine("LastingJob", 0)
+    wait_until { count("ended") == 1 }
+    @command.signal("TERM")
+    result = @command.wait(timeout: 15)
+
+    assert_equal 0, result.exitstatus, result.stdout
+    refute_match(/by itself/, result.stdout)
+  end
+
   def test_a_signal_that_a_job_raises_only_ends_this_job
     interrupting = publish("InterruptingJob")
     start_command("--concurrency", "1")

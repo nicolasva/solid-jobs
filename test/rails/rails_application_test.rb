@@ -70,6 +70,56 @@ class RailsApplicationTest < Minitest::Test
     assert_equal ["nil"], (values("current") + values("task current")).uniq
   end
 
+  # However the job ends, and its callbacks included.
+  def test_current_attributes_do_not_pass_after_a_failure
+    ways = %w[error signal exit recursion].flat_map { |way| [way, nil] }
+    ways.each_with_index do |way, number|
+      LeavingJob.perform_later(number, way)
+      LeavingTask.enqueue(number, way)
+    end
+    start("--concurrency", "1")
+    # One line for each job, and one for each callback of the four tasks that fail.
+    wait_until { count("left") == 20 && retries.size == 8 }
+
+    assert_equal ["nil"], values("left").uniq
+    assert_equal %w[Interrupt RuntimeError SystemExit SystemStackError] * 2, retries.map { |job| job["exception_type"] }.sort_by { |name| name }.each_slice(2).to_a.transpose.flatten
+    assert_clean_stop
+  end
+
+  def test_current_attributes_of_two_jobs_at_the_same_time
+    40.times { |number| (number.even? ? LeavingJob : LeavingTask).then { |job| job == LeavingJob ? job.perform_later(number, "wait") : job.enqueue(number, "wait") } }
+    start
+    wait_until { count("own") == 40 }
+
+    assert_equal ["nil"], values("left").uniq
+    assert_equal ["true"], values("own").uniq
+  end
+
+  # Two processes on one connection would read the answers of each other.
+  def test_each_process_has_its_own_connections_also_after_the_death_of_another
+    start("--processes", "3", "--concurrency", "2", env: {"USES_CONNECTIONS" => "1"})
+    first = values("first process").first.split
+    sessions = lambda do |processes|
+      60.times { SessionJob.perform_later }
+      wait_until { SolidJobs.redis_pool.call("LLEN", "solid_jobs:channel:default").zero? && values("session").map(&:to_i).uniq.size >= processes }
+      values("session").uniq.map(&:split)
+    end
+    sessions.call(3)
+    victim = Integer(values("session").first.split.first)
+    Process.kill("KILL", victim)
+    found = sessions.call(4)
+
+    (1..3).each do |place| # PostgreSQL, its second database, Redis
+      owners = found.group_by { |session| session[place] }.transform_values { |list| list.map(&:first).uniq }
+      assert_empty owners.select { |_, pids| pids.size > 1 }
+      refute_includes owners.keys, first[place], "the connection of the first process"
+    end
+    refute_includes found.map(&:first), first.first
+    assert_operator count("before"), :>=, 4
+    assert_clean_stop
+    assert_equal 0, retries.size
+  end
+
   # A thread that keeps its connection takes it from the others, in each database.
   def test_connections_go_back_to_their_pools
     20.times { |number| CopyingJob.perform_later(number) && CopyingTask.enqueue(number) }
