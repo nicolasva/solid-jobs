@@ -55,10 +55,10 @@ class ActiveJobTest < Minitest::Test
 
   # `config.active_job.queue_adapter = :solid_jobs` is read by this initializer of Rails.
   def test_rails_knows_the_adapter_before_it_looks_for_it
-    program = "module Rails; class Railtie; def self.initializer(name, **options) = print(name, options[:before]); end; end; require 'solid_jobs'"
+    program = "module Rails; class Railtie; def self.initializer(name, **options) = puts(name + ' ' + options[:before].to_s); end; end; require 'solid_jobs'"
     output = IO.popen([RbConfig.ruby, "-W0", *$LOAD_PATH.map { |path| "-I#{path}" }, "-e", program], err: %i[child out], &:read)
 
-    assert_equal "solid_jobs.active_jobactive_job.set_configs", output
+    assert_equal "solid_jobs.active_job active_job.set_configs", output.lines(chomp: true).first
   end
 
   # A Rails application loads Active Job before the gems of its Gemfile.
