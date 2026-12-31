@@ -1,0 +1,59 @@
+== macOS arm64
+ruby 4.0.7, arm64-darwin27, Active Job 8.1.4.1, load 23.02 21.54 16.50
+speed   threads    1 x 10 | waits   425 jobs/s | computes    37 jobs/s |   63 MB | idle  1.2 % CPU | retries 0
+speed   threads    1 x 12 | waits   509 jobs/s | computes    37 jobs/s |   66 MB | idle  1.4 % CPU | retries 0
+speed   processes  4 x 3  | waits   483 jobs/s | computes    91 jobs/s |  233 MB | idle  2.0 % CPU | retries 0
+speed   processes  4 x 10 | waits  1662 jobs/s | computes   141 jobs/s |  259 MB | idle  4.2 % CPU | retries 0
+speed   processes  2 x 10 | waits   894 jobs/s | computes    72 jobs/s |  156 MB | idle  1.8 % CPU | retries 0
+speed   warm       4 x 1  | waits   118 jobs/s | computes    39 jobs/s |  323 MB | idle  0.8 % CPU | retries 0
+speed   warm      12 x 1  | waits   307 jobs/s | computes    79 jobs/s |  733 MB | idle  1.6 % CPU | retries 0
+ruby 3.4.4, arm64-darwin24, Active Job 8.1.4.1, load 26.15 27.01 21.87
+speed   threads    1 x 10 | waits   441 jobs/s | computes    34 jobs/s |   60 MB | idle  1.2 % CPU | retries 0
+speed   threads    1 x 12 | waits   519 jobs/s | computes    32 jobs/s |   63 MB | idle  1.4 % CPU | retries 0
+speed   processes  4 x 3  | waits   521 jobs/s | computes   104 jobs/s |  228 MB | idle  2.2 % CPU | retries 0
+speed   processes  4 x 10 | waits  1686 jobs/s | computes   127 jobs/s |  266 MB | idle  4.2 % CPU | retries 0
+speed   processes  2 x 10 | waits   613 jobs/s | computes    58 jobs/s |  158 MB | idle  2.6 % CPU | retries 0
+speed   warm       4 x 1  | waits   122 jobs/s | computes    66 jobs/s |  299 MB | idle  1.0 % CPU | retries 0
+speed   warm      12 x 1  | waits   330 jobs/s | computes   133 jobs/s |  696 MB | idle  1.8 % CPU | retries 0
+
+== crash, macOS arm64, Ruby 4.0.7
+crash   threads   | the next jobs run: yes | the job runs again after 19.0 s | its neighbours cut: 2 of 2 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 18.5 s | its neighbours cut: 2 of 2 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 18.1 s | its neighbours cut: 2 of 2 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours cut: 0 of 2 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.5 s | its neighbours cut: 0 of 2 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours cut: 0 of 2 | counted as failures: 0
+crash   warm      | the next jobs run: no  | the job runs again after 9.9 s | its neighbours cut: 0 of 2 | counted as failures: 1
+crash   warm      | the next jobs run: yes | the job runs again after 14.1 s | its neighbours cut: 0 of 2 | counted as failures: 0
+crash   warm      | the next jobs run: yes | the job runs again after 10.4 s | its neighbours cut: 0 of 2 | counted as failures: 0
+ruby 4.0.7, arm64-darwin27, Active Job 8.1.4.1, load 31.54 27.84 20.56
+hold    threads   | one call in C of 16.7 s | longest silence of a server 19.9 s
+hold    processes | one call in C of 13.6 s | longest silence of a server 1.1 s
+hold    warm      | one call in C of 10.9 s | longest silence of a server 5.0 s
+stop    threads   | 2 jobs of  2 s |  1.8 s | ended 2 | back in the channel 0 | counted as failures 0
+stop    threads   | 2 jobs of 30 s |  5.1 s | ended 0 | back in the channel 2 | counted as failures 0
+stop    processes | 2 jobs of  2 s |  1.9 s | ended 2 | back in the channel 0 | counted as failures 0
+stop    processes | 2 jobs of 30 s |  5.3 s | ended 0 | back in the channel 2 | counted as failures 0
+stop    warm      | 2 jobs of  2 s |  1.8 s | ended 2 | back in the channel 0 | counted as failures 0
+stop    warm      | 2 jobs of 30 s | 20.3 s | ended 1 | back in the channel 0 | counted as failures 2
+timeout threads   | a job of 5 s, warm limit of 2 s instead of 30 | started 1 | ended 1 | waiting for a retry 0
+timeout processes | a job of 5 s, warm limit of 2 s instead of 30 | started 1 | ended 1 | waiting for a retry 0
+timeout warm      | a job of 5 s, warm limit of 2 s instead of 30 | started 1 | ended 1 | waiting for a retry 1
+
+== transaction, macOS arm64
+ruby 4.0.7
+transaction threads   | 5 jobs cut inside a transaction | rows of the transactions 0 | back in the channel 5
+transaction processes | 5 jobs cut inside a transaction | rows of the transactions 0 | back in the channel 5
+ruby 3.4.4
+transaction threads   | 5 jobs cut inside a transaction | rows of the transactions 0 | back in the channel 5
+transaction processes | 5 jobs cut inside a transaction | rows of the transactions 0 | back in the channel 5
+
+== Linux arm64, container with 3 processors (idle is not measured there)
+ruby 4.0.10, aarch64-linux, Active Job 8.1.4.1, load 0.57, 0.43, 0.28
+speed   threads    1 x 10 | waits   414 jobs/s | computes    50 jobs/s |   63 MB | idle  0.0 % CPU | retries 0
+speed   threads    1 x 12 | waits   475 jobs/s | computes    52 jobs/s |   63 MB | idle  0.0 % CPU | retries 0
+speed   processes  4 x 3  | waits   505 jobs/s | computes   135 jobs/s |  133 MB | idle  0.0 % CPU | retries 0
+speed   processes  4 x 10 | waits   835 jobs/s | computes   143 jobs/s |  138 MB | idle  0.0 % CPU | retries 0
+speed   processes  2 x 10 | waits   749 jobs/s | computes   105 jobs/s |  110 MB | idle  0.0 % CPU | retries 0
+speed   warm       4 x 1  | waits   109 jobs/s | computes   128 jobs/s |  368 MB | idle  0.0 % CPU | retries 0
+speed   warm      12 x 1  | waits   325 jobs/s | computes   142 jobs/s |  644 MB | idle  0.0 % CPU | retries 0

@@ -1,0 +1,193 @@
+# frozen_string_literal: true
+
+# compare.rb: Active Job on Redis with threads, with processes, and with the warm workers of today. From the root of
+# solid-jobs, with the gems activejob, activerecord and pg. WHAT=speed,crash,hold,stop,timeout,transaction; PG_BIN; throwaway servers only.
+require "tmpdir"
+require "socket"
+require "fileutils"
+require "securerandom"
+require "pg"
+HERE = __dir__
+ROOT = Dir.pwd
+DIR = Dir.mktmpdir("sjcmp", "/tmp")
+def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+def quiet(*command, **options) = spawn(*command, out: File::NULL, err: File::NULL, **options)
+bin = ENV.fetch("PG_BIN")
+system("#{bin}/initdb", "-D", "#{DIR}/data", "-U", "owner", "-A", "trust", "-N", out: File::NULL, err: File::NULL) or abort "initdb"
+SERVERS = [quiet("#{bin}/postgres", "-D", "#{DIR}/data", "-k", DIR, "-h", "", "-c", "max_connections=200", "-c", "fsync=off")]
+port = TCPServer.open("127.0.0.1", 0) { |server| server.addr[1] }
+SERVERS << quiet("redis-server", "--port", port.to_s, "--bind", "127.0.0.1", "--save", "", "--dir", DIR)
+at_exit do
+  stop_server
+  SERVERS.each { |pid| Process.kill("INT", pid); Process.wait(pid) }
+  FileUtils.rm_rf(DIR)
+end
+ENV["REDIS_URL"] = "redis://127.0.0.1:#{port}/0"
+ENV["PG_SOCKET"] = DIR
+ENV["SOLID_JOBS_ROOT"] = ROOT
+ENV["SOLID_JOBS_WARM_SOCKET"] = "#{DIR}/warm_%s.sock"
+begin
+  DB = PG.connect(host: DIR, user: "owner", dbname: "postgres", gssencmode: "disable")
+rescue PG::Error
+  sleep 0.2
+  retry
+end
+DB.exec("CREATE TABLE results (id bigserial PRIMARY KEY, name text, number int, pid int, at timestamptz DEFAULT clock_timestamp())")
+require File.join(HERE, "app")
+SolidJobs.config.logger = Logger.new(File::NULL)
+def redis(*command) = SolidJobs.redis_pool.call(*command)
+def wait(limit = 60) = (limit += now; sleep 0.01 until (value = yield) || now > limit; value)
+def rows(name) = Integer(DB.exec_params("SELECT count(*) FROM results WHERE name = $1", [name]).getvalue(0, 0))
+def seconds(from, number, to, other = number) = DB.exec_params("SELECT extract(epoch FROM (SELECT min(at) FROM results WHERE name = $3 AND number = $4) - (SELECT min(at) FROM results WHERE name = $1 AND number = $2))", [from, number, to, other]).getvalue(0, 0)&.to_f&.round(1)
+
+RUBY = [RbConfig.ruby, "-W0", "-I#{ROOT}/lib"].freeze
+# How each one gives COUNT jobs at the same time.
+def start_server(kind, processes, threads)
+  redis("FLUSHDB")
+  DB.exec("TRUNCATE results")
+  @ending = false
+  log = {out: "#{DIR}/log", err: "#{DIR}/log", pgroup: true}
+  @groups = case kind
+  when :threads then [supervised(*RUBY, "exe/solid-jobs", "-r", "#{HERE}/app.rb", "-c", threads.to_s, "--redis-execution-mode", "thread", **log)]
+  when :processes then [supervised(*RUBY, "#{HERE}/processes.rb", processes.to_s, threads.to_s, "#{HERE}/app.rb", **log)]
+  when :warm
+    ENV["SOLID_JOBS_WARM_WORKERS"] = processes.to_s
+    workers = Array.new(processes) { |id| supervised(*RUBY, "-r#{HERE}/app_warm.rb", "script/warm_worker.rb", id.to_s, **log) }
+    wait { processes.times.all? { |id| File.exist?("#{DIR}/warm_#{id}.sock") } }
+    [supervised(*RUBY, "exe/solid-jobs", "-r", "#{HERE}/app_warm.rb", "-c", processes.to_s, **log), *workers]
+  end
+  nodes = kind == :processes ? processes : 1
+  wait { redis("SCARD", SolidJobs::Keyspace::NODES) == nodes } or abort File.read("#{DIR}/log")
+  sleep 0.5
+end
+
+# As systemd would do: started again one second after its end. Returns a list with the number of the current process.
+def supervised(*command, **options)
+  [spawn(*command, **options)].tap do |place|
+    Thread.new do
+      loop do
+        Process.wait(place[0])
+        place[1] = true
+        break if @ending
+
+        sleep 1
+        break if @ending
+
+        place.replace([spawn(*command, **options)])
+      end
+    end
+  end
+end
+
+def stop_server
+  started = now
+  return unless @groups
+
+  @ending = true
+  @groups.each { |pid, _| Process.kill("TERM", pid) rescue nil }
+  @groups.each { |place| wait(20) { place[1] } or Process.kill("KILL", -place[0]) }
+  @groups = nil
+  (now - started).round(1)
+end
+
+def children(pid) = `pgrep -P #{pid}`.split.map(&:to_i)
+def processes = @groups.flat_map { |pid, _| [pid, *children(pid)] }
+# The memory that belongs to each process alone.
+def memory
+  processes.sum do |pid|
+    if File.exist?("/proc/#{pid}/smaps_rollup") then File.read("/proc/#{pid}/smaps_rollup")[/^Pss:\s+(\d+)/, 1].to_i / 1024.0
+    else `footprint -p #{pid} 2>/dev/null`[/Footprint: ([\d.]+) MB/, 1].to_f
+    end
+  end.round
+end
+def pending = redis("LLEN", "solid_jobs:channel:default") + redis("KEYS", "solid_jobs:node:*:claimed:*").sum { |key| redis("TYPE", key) == "list" ? redis("LLEN", key) : 0 }
+def idle_cpu
+  cpu = -> { processes.sum { |pid| `ps -o time= -p #{pid}`.strip.split(":").map(&:to_f).then { |m, s| m.to_f * 60 + s.to_f } } }
+  before = cpu.call
+  sleep 5
+  ((cpu.call - before) / 5 * 100).round(1)
+end
+
+KINDS = {threads: [1, 10], processes: [4, 3], warm: [4, 1]}.freeze
+puts "#{RUBY_DESCRIPTION[/ruby \S+/]}, #{RUBY_PLATFORM}, Active Job #{ActiveJob.version}, load #{`uptime`[/averages?: (.*)/, 1]}"
+what = ENV.fetch("WHAT", "speed,crash,hold,stop,timeout,transaction").split(",")
+if what.include?("speed")
+  [[:threads, 1, 10], [:threads, 1, 12], [:processes, 4, 3], [:processes, 4, 10], [:processes, 2, 10], [:warm, 4, 1], [:warm, 12, 1]].each do |kind, processes, threads|
+    start_server(kind, processes, threads)
+    idle = idle_cpu
+    speeds = [[Waits, 1500], [Computes, 1000]].map do |job, number|
+      ActiveJob.perform_all_later(Array.new(50) { |n| job.new(n) }) # warms up
+      wait { pending.zero? }
+      ActiveJob.perform_all_later(Array.new(number) { |n| job.new(n) })
+      started = now
+      left = pending
+      wait(120) { pending.zero? }
+      (left / (now - started)).round
+    end
+    puts format("speed   %-9s %2d x %-2d | waits %5d jobs/s | computes %5d jobs/s | %4d MB | idle %4.1f %% CPU | retries %d", kind, processes, threads, *speeds, memory, idle, redis("ZCARD", SolidJobs::Keyspace::RETRIES))
+    stop_server
+  end
+end
+if what.include?("crash")
+  KINDS.to_a.product([1, 2, 3]).each do |(kind, (processes, threads)), _|
+    start_server(kind, processes, threads)
+    2.times { |n| Lasts.perform_later(n, 4) }
+    wait { rows("started") == 2 }
+    Kills.perform_later(100)
+    wait(10) { rows("started") == 3 }
+    sleep 1
+    20.times { |n| Lasts.perform_later(200 + n, 0) }
+    others = wait(15) { DB.exec("SELECT count(*) FROM results WHERE name = 'ended' AND number >= 200").getvalue(0, 0).to_i == 20 }
+    again = wait(45) { DB.exec("SELECT count(*) FROM results WHERE name = 'ended' AND number = 100").getvalue(0, 0).to_i == 1 }
+    twice = DB.exec("SELECT count(*) FROM (SELECT number FROM results WHERE name = 'started' AND number < 2 GROUP BY number HAVING count(*) > 1) x").getvalue(0, 0)
+    puts format("crash   %-9s | the next jobs run: %-3s | the job runs again after %s s | its neighbours cut: %s of 2 | counted as failures: %d", kind, others ? "yes" : "no", again ? seconds("started", 100, "ended") : "> 45", twice, redis("ZCARD", SolidJobs::Keyspace::RETRIES))
+    stop_server
+  end
+end
+if what.include?("hold")
+  KINDS.each do |kind, (processes, threads)|
+    start_server(kind, processes, threads)
+    Holds.perform_later(1, 50_000_000)
+    wait(60) { rows("started") == 1 }
+    silence = 0
+    wait(60) do
+      redis("SMEMBERS", SolidJobs::Keyspace::NODES).each { |node| left = redis("PTTL", SolidJobs::Keyspace.node(node)); silence = [silence, 60 - left / 1000.0].max if left.positive? }
+      rows("ended") == 1
+    end
+    puts format("hold    %-9s | one call in C of %s s | longest silence of a server %.1f s", kind, seconds("started", 1, "ended"), silence)
+    stop_server
+  end
+end
+if what.include?("stop")
+  KINDS.each do |kind, (processes, threads)|
+    [2, 30].each do |length|
+      start_server(kind, processes, threads)
+      2.times { |n| Lasts.perform_later(n, length) }
+      wait { rows("started") == 2 }
+      sleep 0.3
+      time = stop_server
+      puts format("stop    %-9s | 2 jobs of %2d s | %4.1f s | ended %d | back in the channel %d | counted as failures %d", kind, length, time, rows("ended"), redis("LLEN", "solid_jobs:channel:default"), redis("ZCARD", SolidJobs::Keyspace::RETRIES))
+    end
+  end
+end
+if what.include?("timeout")
+  ENV["SOLID_JOBS_WARM_TIMEOUT"] = "2"
+  KINDS.each do |kind, (processes, threads)|
+    start_server(kind, processes, threads)
+    Lasts.perform_later(1, 5)
+    wait { rows("started") == 1 }
+    sleep 8
+    puts format("timeout %-9s | a job of 5 s, warm limit of 2 s instead of 30 | started %d | ended %d | waiting for a retry %d", kind, rows("started"), rows("ended"), redis("ZCARD", SolidJobs::Keyspace::RETRIES))
+    stop_server
+  end
+end
+if what.include?("transaction")
+  { threads: [1, 5], processes: [2, 5] }.each do |kind, (processes, threads)|
+    start_server(kind, processes, threads)
+    5.times { |n| Writes.perform_later(n) }
+    wait { rows("outside") == 5 }
+    sleep 0.3
+    stop_server
+    puts format("transaction %-9s | 5 jobs cut inside a transaction | rows of the transactions %d | back in the channel %d", kind, rows("inside"), redis("LLEN", "solid_jobs:channel:default"))
+  end
+end

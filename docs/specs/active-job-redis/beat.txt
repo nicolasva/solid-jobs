@@ -1,0 +1,7 @@
+4.0.7 thread 5 ruby: beats 5, longest silence 5.3 s, last interval max 5.2 s; jobs left 19784
+4.0.7 thread 25 ruby: beats 6, longest silence 6.6 s, last interval max 6.1 s; jobs left 19688
+4.0.7 thread 25 json: beats 6, longest silence 5.6 s, last interval max 5.7 s; jobs left 19277
+4.0.7 thread 50 ruby: beats 3, longest silence 11.8 s, last interval max 9.2 s; jobs left 19851
+4.0.7 ractor 8 ruby: beats 5, longest silence 5.0 s, last interval max 5.0 s; jobs left 19742
+4.0.7 thread 1 sort: beats 7, longest silence 13.1 s, last interval max 13.2 s; jobs left 19996
+4.0.7 ractor 1 sort: beats 8, longest silence 27.0 s, last interval max 27.0 s; jobs left 19998
