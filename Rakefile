@@ -15,6 +15,14 @@ Rake::TestTask.new do |task|
   task.warning = true
 end
 
+namespace :test do
+  desc "The same tests, with config.redis_execution_mode = :thread in each server"
+  task :threads do
+    ENV["RUBYOPT"] = "#{ENV["RUBYOPT"]} -r#{File.expand_path("test/support/redis_threads.rb", __dir__)}".strip
+    Rake::Task[:test].invoke
+  end
+end
+
 Rake::TestTask.new(:stress) do |task|
   task.libs << "lib"
   task.libs << "test"

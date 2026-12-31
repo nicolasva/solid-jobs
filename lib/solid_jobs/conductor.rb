@@ -18,8 +18,10 @@ module SolidJobs
       @config = config
       @stop_grace = stop_grace
       @ractors = []
+      @threads = []
       @scheduler = nil
       @heartbeat = nil
+      @inbox = nil # of a heartbeat that is a thread
       @abandoned = []
       @started = false
       @backend_threads = []
@@ -55,7 +57,7 @@ module SolidJobs
 
       @backend_paused = true
       @orders.give(:quiet)
-      tell(@heartbeat, :quiet) if @heartbeat
+      tell(@inbox || @heartbeat, :quiet) if @heartbeat
       config.fire(:quiet, self)
       self
     end
@@ -98,6 +100,9 @@ module SolidJobs
     private
 
     def start_redis_components
+      return start_redis_threads if config.redis_execution_mode == :thread
+
+      warn_active_job
       warn_ruby34_multi_ractor
       connect_without_threads
       refuse_channels_of_another_redis
@@ -211,6 +216,47 @@ module SolidJobs
       raise
     end
 
+    # The same parts in threads of this Ractor, for jobs that do not run in another one.
+    # What fails here is ended by #start.
+    def start_redis_threads
+      refuse_channels_of_another_redis
+      Recovery.call(config: config, starting: true)
+      orders = @orders.to_ractor
+      inbox = Heartbeat::Inbox.new
+      heartbeat = Heartbeat.new(
+        config.for_thread, identity: identity, started_at: @started_at, concurrency: config.concurrency,
+      )
+      heartbeat.beat(silent: true) # before any Engine, as in a Ractor
+      @heartbeat = Thread.new do
+        Supervision.call(orders, config, "heartbeat") { heartbeat.run(inbox) }
+      end
+      @inbox = inbox
+      mixed = config.engine_channel_entries.any?
+      engines = Array.new(config.concurrency) do |id|
+        control = Thread::Queue.new
+        engine = Engine.new(config.for_thread, identity: identity, processor_id: id, heartbeat: inbox, mixed: mixed)
+        @threads << Thread.new do
+          Supervision.call(orders, config, "processor #{id}", processor_id: id, job: -> { engine.job }) do
+            engine.run(control: control)
+          end
+        end
+        [engine, control]
+      end
+      stopping = false
+      timer = Timer.new(config.for_thread)
+      @scheduler = Thread.new do
+        Supervision.call(orders, config, "scheduler") { timer.run(stop: -> { stopping }) }
+      end
+      @listener = Orders.listen(orders) do |order|
+        engines.each { |_, control| control << order }
+        next unless order == :stop
+
+        stopping = true
+        sleep config.shutdown_timeout
+        engines.each { |engine, _| engine.interrupt_current }
+      end
+    end
+
     # Since Ruby 3.4, Socket.tcp looks a host name up in threads, see
     # RactorSupport: after a restart of Redis, some Engines, or the whole server,
     # would stand still. This switch is one for the whole process. Not on macOS:
@@ -247,9 +293,10 @@ module SolidJobs
       announce_stop(ended_before) if @heartbeat
       # First those that can be threads of this Ractor. Before Ruby 4.0, a job in one of
       # them must not wait for a Ractor while this thread does, see Orders.
+      results = stop_redis_threads(deadline)
       backend_results = stop_backend_workers(deadline)
-      results = @ractors.each_with_index.map do |ractor, index|
-        await("processor #{index}", deadline) { RactorSupport.value(ractor) }
+      @ractors.each_with_index do |ractor, index|
+        results << await("processor #{index}", deadline) { RactorSupport.value(ractor) }
       end
       await("scheduler", deadline) { RactorSupport.value(@scheduler) } if @scheduler
       results.concat(backend_results)
@@ -264,6 +311,21 @@ module SolidJobs
       results
     end
 
+    def stop_redis_threads(deadline)
+      results = @threads.each_with_index.map do |thread, index|
+        await("processor #{index}", deadline) { join(thread) }
+      end
+      if @scheduler.is_a?(Thread)
+        await("scheduler", deadline) { join(@scheduler) }
+        @threads << @scheduler
+        @scheduler = nil
+      end
+      cut([*@threads, *@listener])
+      @threads = []
+      @listener = nil
+      results
+    end
+
     # See Claim::STOPPING.
     def announce_stop(ended)
       Claim.stopping(config, identity, ended.filter_map { |name| name[/\Aprocessor (\d+)\z/, 1] })
@@ -272,12 +334,16 @@ module SolidJobs
     end
 
     def stop_heartbeat(deadline)
-      tell(@heartbeat, :stop)
-      await("heartbeat", [deadline, monotonic_time + @stop_grace].max) { RactorSupport.value(@heartbeat) }
+      tell(@inbox || @heartbeat, :stop)
+      await("heartbeat", [deadline, monotonic_time + @stop_grace].max) do
+        @heartbeat.is_a?(Thread) ? join(@heartbeat) : RactorSupport.value(@heartbeat)
+      end
+      cut([@heartbeat]) if @heartbeat.is_a?(Thread)
+      @inbox = nil
     end
 
-    def tell(ractor, order)
-      ractor.send(order)
+    def tell(inbox, order)
+      inbox.send(order)
     rescue Ractor::ClosedError
       nil # it has ended by itself
     end
@@ -382,10 +448,10 @@ module SolidJobs
       ractor_results.compact + results
     end
 
-    # As for a Ractor, what has ended the thread becomes the cause of an ordinary error. An
-    # Interrupt that a job has raised would end this thread too.
+    # What the thread returns. As for a Ractor, what has ended it becomes the cause of an
+    # ordinary error. An Interrupt that a job has raised would end this thread too.
     def join(thread)
-      thread.join
+      thread.value
     rescue Exception
       raise if thread.alive? # this thread is interrupted, for example at the deadline
 
@@ -398,6 +464,16 @@ module SolidJobs
       threads.each(&:kill)
       limit = monotonic_time + 1
       sleep 0.01 while threads.any?(&:alive?) && monotonic_time < limit
+    end
+
+    # Not refused: the jobs of Active Job can have other servers, or SolidEngine.
+    def warn_active_job
+      return unless defined?(::ActiveJob::Base) && ::ActiveJob::Base.queue_adapter_name.to_s == "solid_jobs"
+
+      config.logger.warn(
+        "SolidJobs: any job of Active Job in the channels of this server (#{config.redis_channel_entries.map(&:first).join(", ")}) " \
+        "will fail, because Active Job does not run in a Ractor. Set config.redis_execution_mode = :thread, or give them other channels",
+      )
     end
 
     RUBY34_MULTI_RACTOR_WARNING =

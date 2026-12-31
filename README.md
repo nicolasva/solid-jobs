@@ -197,8 +197,8 @@ and with it the server.
 
 Both blocks run in a Ractor, like the task itself. They can use their parameters,
 frozen constants and the methods of the class, but no local variable whose value can
-change: SolidJobs then logs a warning when it loads the class, and only the workers of
-SolidEngine with `execution_mode = :thread` use the block.
+change: SolidJobs then logs a warning when it loads the class, and only a server that runs
+its jobs in threads uses the block (see [Execution mode](#execution-mode-independent-of-the-backend)).
 
 ### Tasks that end their server
 
@@ -414,8 +414,20 @@ end
   an explicit fallback when a task depends on code that is not Ractor-compatible
   (non-shareable globals, unsupported native extensions, closures as callbacks).
 
-Redis channels always use Ractor processors. The mode is never changed silently
-by the backend choice.
+The channels of Redis have a setting of their own, `:ractor` by default:
+
+```ruby
+config.redis_execution_mode = :thread # or --redis-execution-mode thread, or redis_execution_mode: in the YAML file
+```
+
+The server then has no Ractor for them. Use it for Active Job, and for tasks whose code does
+not run in a Ractor. Interceptors, instrumenter, logger and the blocks of a task are the
+objects of the application, and need not be shareable. `SolidJobs.config` is that of the
+application. As with Sidekiq, threads help the jobs that wait for a database or for the network,
+not those that compute: for these, start several servers. To move one channel at a time, start
+one more server with `--channel` and `--redis-execution-mode`. The code must be thread-safe, and
+the pool of Active Record needs at least `concurrency` connections.
+[docs/reliability.md](docs/reliability.md#redis-channels-in-threads) says what changes.
 
 ### Reliability of the SolidEngine backend
 
@@ -551,16 +563,19 @@ The Active Job adapter remains available as
 `ActiveJob::QueueAdapters::SolidJobsAdapter`, but it writes only SolidJobs
 envelopes and keys. Choose it with `config.active_job.queue_adapter = :solid_jobs`.
 
-**Active Job jobs need SolidEngine with `config.execution_mode = :thread`.** Rails
-does not run in a Ractor, and the channels of Redis only have Ractors: there, such a
-job is published, then fails at each attempt (`defined with an un-shareable Proc in a
-different Ractor`).
+**Active Job jobs need threads**, because Rails does not run in a Ractor:
+`config.redis_execution_mode = :thread` for the channels of Redis,
+`config.execution_mode = :thread` for those of SolidEngine. Without it, such a job is
+published, then fails at each attempt with an error that names the setting. A server with
+Ractors on Redis logs a warning when it starts, if `:solid_jobs` is the adapter of the
+application.
 
 ## Instrumentation
 
 SolidJobs exposes an optional Ractor-local instrumenter and defaults to a
 no-op. Any configured instrumenter must respond to `instrument(name, payload)`
-and be Ractor-shareable before a conductor starts. Ordinary instrumentation
+and be Ractor-shareable before a conductor starts, except with
+`redis_execution_mode = :thread`. Ordinary instrumentation
 failures are logged when possible and never change publication, execution,
 retry, acknowledgement, recovery, or shutdown behavior. Process-control
 interruptions still propagate, so shutdown can end a slow instrumenter.

@@ -45,6 +45,7 @@ module SolidJobs
       @url = nil
       @backends = {}
       @execution_mode = :ractor
+      @redis_execution_mode = :ractor
       @channel_backends = {}
       @backend_adapters = {}
       @keyspace_probes = {}
@@ -56,15 +57,19 @@ module SolidJobs
 
     KEYSPACE_PROBE_TTL = 30.0
 
-    attr_reader :backends, :channel_backends, :execution_mode
+    attr_reader :backends, :channel_backends, :execution_mode, :redis_execution_mode
 
     # How non-Redis backend workers run: :ractor (parallel, one client per
-    # Ractor) or :thread (GVL-bound). Redis channels always use Ractors.
+    # Ractor) or :thread (GVL-bound). The channels of Redis have their own setting.
     def execution_mode=(mode)
-      mode = mode.to_sym
-      raise ArgumentError, "execution_mode must be :ractor or :thread" unless EXECUTION_MODES.include?(mode)
+      @execution_mode = known_mode(mode, "execution_mode")
+    end
 
-      @execution_mode = mode
+    # The same for the channels of Redis. Active Job, and whatever does not run in a
+    # Ractor, needs :thread. A server then has no Ractor for them, and its heartbeat
+    # and its scheduler are threads too.
+    def redis_execution_mode=(mode)
+      @redis_execution_mode = known_mode(mode, "redis_execution_mode")
     end
 
     # Named backend definitions: { name => { adapter:, url:, ... } }.
@@ -256,6 +261,13 @@ module SolidJobs
       "#<#{self.class.name} concurrency=#{concurrency} channels=#{channels.inspect}>"
     end
 
+    # For a part of the server that is a thread, as #ractor_snapshot is for a Ractor: with
+    # connections of its own, but with the very objects of the application.
+    def for_thread
+      channels = redis_channel_entries
+      dup.tap { |copy| copy.detach(channels) }
+    end
+
     def ractor_snapshot
       unless Ractor.shareable?(instrumenter)
         raise ArgumentError, "SolidJobs instrumenter must be Ractor-shareable"
@@ -285,6 +297,7 @@ module SolidJobs
         backends: backends,
         channel_backends: channel_backends,
         execution_mode: execution_mode,
+        redis_execution_mode: redis_execution_mode,
       )
     end
 
@@ -315,10 +328,27 @@ module SolidJobs
       config.backends = snapshot.fetch(:backends)
       config.channel_backends = snapshot.fetch(:channel_backends)
       config.execution_mode = snapshot.fetch(:execution_mode)
+      config.redis_execution_mode = snapshot.fetch(:redis_execution_mode)
       config
     end
 
+    protected
+
+    def detach(channels)
+      @channels = channels
+      @redis_pool = nil
+      @backend_adapters = {}
+      @keyspace_probes = {}
+    end
+
     private
+
+    def known_mode(mode, setting)
+      mode = mode.to_sym
+      raise ArgumentError, "#{setting} must be :ractor or :thread" unless EXECUTION_MODES.include?(mode)
+
+      mode
+    end
 
     def close_adapters
       @backend_adapters.each_value(&:close)

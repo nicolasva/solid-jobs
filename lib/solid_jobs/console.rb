@@ -55,7 +55,10 @@ module SolidJobs
         options.banner = "Usage: solid-jobs [options]"
         options.on("-r", "--require PATH", "Require an application file") { |value| @options[:require] = value }
         options.on("-C", "--config PATH", "Load YAML configuration") { |value| @options[:config] = value }
-        options.on("-c", "--concurrency N", Integer, "Engine Ractor count") { |value| @options[:concurrency] = value }
+        options.on("-c", "--concurrency N", Integer, "Engine count") { |value| @options[:concurrency] = value }
+        options.on("--redis-execution-mode MODE", "ractor (default) or thread, for the channels of Redis") do |value|
+          @options[:redis_execution_mode] = value
+        end
         options.on("--channel CHANNEL", "Channel name or name,weight") do |value|
           @options[:channels] << channel(value)
         end
@@ -86,6 +89,7 @@ module SolidJobs
       values = values.fetch(@options[:environment], values) if @options[:environment]
       @options[:concurrency] ||= values["concurrency"]
       @options[:timeout] ||= values["timeout"]
+      @options[:redis_execution_mode] ||= values["redis_execution_mode"]
       if @options[:channels].empty?
         @options[:channels] = Array(values["channels"]).map { |value| channel(value) }
       end
@@ -114,6 +118,7 @@ module SolidJobs
       SolidJobs.config.concurrency = @options[:concurrency] if @options[:concurrency]
       SolidJobs.config.channels = @options[:channels] unless @options[:channels].empty?
       SolidJobs.config.shutdown_timeout = @options[:timeout] if @options[:timeout]
+      SolidJobs.config.redis_execution_mode = @options[:redis_execution_mode] if @options[:redis_execution_mode]
     end
 
     # Linux has no INFO signal.

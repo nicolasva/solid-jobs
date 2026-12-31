@@ -6,6 +6,7 @@ require_relative "support/watchdog"
 require_relative "support/run_summary"
 
 SolidJobsTestWatchdog.install
+Minitest::Test.singleton_class.prepend(RedisThreads::Selection) if defined?(RedisThreads)
 
 # A test that forgets to name its Redis must fail, not use the one of the
 # developer. Nothing listens on port 1.

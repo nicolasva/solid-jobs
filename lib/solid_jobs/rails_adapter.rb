@@ -5,7 +5,12 @@ module SolidJobs
     class AdapterTask
       include SolidJobs::Task
 
+      ONLY_THREADS = "Active Job does not run in a Ractor. For the channels of Redis, start the server with " \
+        "config.redis_execution_mode = :thread; for those of SolidEngine, with config.execution_mode = :thread"
+
       def execute_task(job_data)
+        raise ConfigurationError, ONLY_THREADS unless Ractor.current.equal?(Ractor.main)
+
         ::ActiveJob::Base.execute(job_data.merge("provider_job_id" => task_id))
       end
     end

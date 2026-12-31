@@ -50,7 +50,7 @@ module SolidJobs
           # Ruby's own message can show what the variables of the block hold.
           SolidJobs.config.logger.warn(
             "SolidJobs: the #{option} block of #{task} (#{block.source_location&.join(":")}) cannot run in a Ractor: " \
-            "#{otherwise}, except on SolidEngine with execution_mode = :thread. Such a block can use its parameters, " \
+            "#{otherwise}, except by a server that runs its jobs in threads. Such a block can use its parameters, " \
             "frozen constants and the methods of the class, but no local variable whose value can change",
           )
         end

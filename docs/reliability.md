@@ -169,7 +169,7 @@ ended at its next task.
 **Almost nothing that a task does ends its Engine**, but these do:
 
 - it calls `Thread.exit`;
-- with `execution_mode = :thread`, it raises `Interrupt` or another `SignalException` itself.
+- in a thread, on SolidEngine or on Redis, it raises `Interrupt` or another `SignalException` itself.
   In a Ractor, this only makes the task fail (since 0.11.0): Ruby raises the signals in the
   main Ractor;
 - it fails, and another program has published it with a number that Ruby reads but cannot
@@ -535,8 +535,8 @@ Ractor that a job creates has the same defect.
 **A job should not use `fork`.** Ruby 4.0 refuses it in a Ractor. Ruby 3 allows it, but in
 a process with several Ractors, the new process can stay inside `fork` for ever, with or
 without a block, and the job waits for it. `spawn` and `system` are safe on each version.
-A server can fork safely if it only has channels of SolidEngine, with
-`execution_mode = :thread`: it then has a single Ractor.
+A server can fork safely if all its jobs run in threads (`redis_execution_mode` and
+`execution_mode`): it then has a single Ractor.
 
 **Redis behind a host name.** Since Ruby 3.4, `Socket.tcp` starts threads to look
 up a host name. When Redis restarted, some Engines of 0.6.1 then stood still for
@@ -546,6 +546,25 @@ addresses of a host one after the other, as it did before Ruby 3.4. It is not
 done on macOS, where some versions of Ruby could then not connect
 ([bug 22223](https://bugs.ruby-lang.org/issues/22223)): use `127.0.0.1` rather
 than `localhost` there.
+
+## Redis channels in threads
+
+With `config.redis_execution_mode = :thread`, the Engines, the heartbeat and the scheduler are
+threads of the main Ractor. Claims, retries, recovery and the stop follow the same code and the
+same rules, and `rake test:threads` runs the tests of the server in this mode. The defects of
+Ruby 3.3 and 3.4 with several Ractors do not concern such a server. What changes:
+
+- **The jobs share the lock of Ruby with the heartbeat.** Measured with 25 threads that all
+  compute, the longest silence of a server was 7 seconds, and 12 with 50 threads. Another
+  server takes its jobs after 60 seconds, or after 15 when its process has gone. Only a single
+  call in C that keeps the lock for about a minute could cause that: the job would then run
+  twice. Ractors are not safe from it either, because Ruby stops them all for its garbage
+  collector: a sort of 40 million numbers gave a silence of 13 seconds in a thread, and of 27
+  in a Ractor.
+- **A job that refuses to stop is cut.** `shutdown_timeout` seconds after the stop, a job gets
+  `ExecutionHalt`, and goes back to its channel. If it rescues this and goes on, its thread is
+  ended `STOP_GRACE` seconds later, its server names it, and the next server runs the job again.
+- **A crash of Ruby takes all the jobs in progress of the process**, as with Ractors.
 
 ## Bounded shutdown
 

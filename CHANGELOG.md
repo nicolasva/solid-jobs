@@ -31,10 +31,16 @@ Upgrade if some of your channels are on SolidEngine.
   ``undefined method `config'``: a Rails application whose Gemfile loads it did not start.
 - `config.active_job.queue_adapter = :solid_jobs` is found by Rails, in the application and in the
   `solid-jobs` program. It was registered after Rails had looked for it. The README now says where
-  the jobs of Active Job can run: on SolidEngine with `execution_mode = :thread`, not on Redis.
+  the jobs of Active Job can run: in threads.
 
 ### Added
 
+- **Active Job runs on the channels of Redis**, with `config.redis_execution_mode = :thread`
+  (`--redis-execution-mode thread`, or `redis_execution_mode:` in the YAML file). The server then
+  uses threads instead of Ractors for these channels, also for tasks whose code cannot run in a
+  Ractor. Nothing changes without this setting, nor does `execution_mode` change its meaning. A
+  server with Ractors now warns at its start that the jobs of Active Job will fail there, and
+  their error names the setting.
 - `auth_token:` in the definition of a SolidEngine backend, for a server that asks for a token
   on TCP.
 - Every error of the SolidEngine client answers `outcome_unknown?`: true if the engine may

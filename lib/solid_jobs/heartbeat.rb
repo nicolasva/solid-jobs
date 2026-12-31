@@ -9,6 +9,13 @@ module SolidJobs
     TTL = 60
     PAUSE = 0.05
 
+    # Where a heartbeat that is a thread receives its messages. A Ractor has its own.
+    class Inbox
+      def initialize = @messages = Thread::Queue.new
+      def send(message) = @messages.push(message)
+      def receive = @messages.pop
+    end
+
     def initialize(config, identity:, started_at:, concurrency:, observations: Observations.new)
       @config = config
       @identity = identity
@@ -17,19 +24,20 @@ module SolidJobs
       @observations = observations
     end
 
-    # The life of the heartbeat Ractor. It reads the messages of the other Ractors
+    # The life of the heartbeat. It reads the messages of the other parts of the server
     # in rounds and beats every INTERVAL seconds, also in the middle of a long
     # round. One thread does everything: with a second one that receives the
     # messages, a busy server can stand still on Ruby 3.3 and 3.4, see
     # docs/reliability.md.
-    def run
+    def run(inbox = nil)
+      @inbox = inbox
       @quiet = false
       @work = {}
       @redis = {}
       @processed = @failed = 0
       write
-      Ractor.current.send(:pause)
-      until (message = Ractor.receive) == :stop
+      (@inbox || Ractor.current).send(:pause)
+      until (message = (@inbox || Ractor).receive) == :stop
         message == :pause ? pause : record(*message)
         write if monotonic_time >= @next_beat
       end
@@ -143,7 +151,7 @@ module SolidJobs
     # heartbeat never waits for a message, and does not wake up for each job.
     def pause
       sleep PAUSE
-      Ractor.current.send(:pause)
+      (@inbox || Ractor.current).send(:pause)
     end
 
     def record(event, *arguments)
