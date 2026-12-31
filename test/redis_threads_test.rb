@@ -268,6 +268,19 @@ class RedisThreadsTest < Minitest::Test
     assert_empty redis("KEYS", "solid_jobs:node*")
   end
 
+  def test_a_server_that_stops_again_and_again_leaves_nothing_open
+    open = Array.new(8) do |round|
+      server = start
+      10.times { |number| UnshareableJob.enqueue(number) }
+      wait_until(5) { seen(:job).size == 10 * (round + 1) }
+      server.stop
+      GC.start
+      [Dir.children("/dev/fd").size, Thread.list.size]
+    end
+
+    assert_equal open[2], open.last, open.inspect
+  end
+
   def test_active_job_on_ractors_is_announced_at_the_start_and_explained_by_each_failure
     with_active_job(:solid_jobs) do
       @server = SolidJobs::Conductor.new(config: @config).start
@@ -291,7 +304,11 @@ class RedisThreadsTest < Minitest::Test
   end
 
   def test_an_application_with_another_adapter_gets_no_warning
-    with_active_job(:async) { @server = SolidJobs::Conductor.new(config: @config).start }
+    with_active_job(:async) do
+      SolidJobs::Conductor.new(config: @config).start.stop
+      ActiveJob::Base.singleton_class.undef_method(:queue_adapter_name) # as in old versions
+      SolidJobs::Conductor.new(config: @config).start.stop
+    end
 
     refute_match(/Active Job/, @log.string)
   end

@@ -7,6 +7,7 @@ module RedisThreads
   LEFT_OUT = /
     start_that_is_interrupted_ends_at_once | start_no_thread_and_wait_with_select | # the barrier and the waits of Ractors
     quiet_although_an_engine_has_ended | aborted_start_leaves_no_node | # the same is in redis_threads_test.rb
+    works_can_be_stopped_again_and_again | # it counts the connections that its jobs open here
     lost_an_engine_says_so | that_loses_nothing_gives_no_alarm | # their jobs read SolidJobs.config, here that of the test
     signal_that_a_job_raises_only_ends_this_job | # it ends the server, as with execution_mode = :thread
     RedisThreadsTest | # it chooses the mode itself

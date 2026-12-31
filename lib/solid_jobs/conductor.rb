@@ -468,7 +468,8 @@ module SolidJobs
 
     # Not refused: the jobs of Active Job can have other servers, or SolidEngine.
     def warn_active_job
-      return unless defined?(::ActiveJob::Base) && ::ActiveJob::Base.queue_adapter_name.to_s == "solid_jobs"
+      base = ::ActiveJob::Base if defined?(::ActiveJob::Base)
+      return unless base.respond_to?(:queue_adapter_name) && base.queue_adapter_name.to_s == "solid_jobs"
 
       config.logger.warn(
         "SolidJobs: any job of Active Job in the channels of this server (#{config.redis_channel_entries.map(&:first).join(", ")}) " \
