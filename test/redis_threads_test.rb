@@ -157,10 +157,9 @@ class RedisThreadsTest < Minitest::Test
     start
     UnshareableJob.enqueue(1)
     names = []
-    wait_until(5) { names << @config.instrumenter.events.pop.first until @config.instrumenter.events.empty?; names.include?("job.acknowledged") }
+    wait_until(5) { names << @config.instrumenter.events.pop.first until @config.instrumenter.events.empty?; (%w[job.acknowledged process.observed] - names).empty? }
 
     assert_equal %i[before after], [notes.pop, notes.pop]
-    assert_includes names, "process.observed"
     ClosureJob.enqueue
     wait_until(5) { ClosureJob.calls.any? }
 
