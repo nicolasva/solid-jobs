@@ -1,6 +1,6 @@
 # Active Job on Redis: threads, processes, warm workers, Sidekiq
 
-2026-12-31. After the audit, which is on the local branch `audit-active-job-redis`. Nothing here is published.
+2026-12-31. Nothing here is in a published version yet.
 
 | | What it is | State |
 |---|---|---|

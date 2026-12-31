@@ -96,5 +96,7 @@ rows = db.exec("SELECT value::int, count(*) FROM notes WHERE name = 'copied' GRO
 missing = (0...published).to_a - rows.keys - (@unknown || [])
 left = waiting.call
 discarded = SolidJobs.redis_pool.call("ZCARD", SolidJobs::Keyspace::DISCARDED)
-puts "#{missing.empty? && left.zero? && discarded.zero? ? "each job has run" : "VIOLATED"}: #{RUBY_VERSION} seed #{seed} published #{published}, unknown #{(@unknown || []).size}, missing #{missing.size} #{missing.first(3)}, " \
+kept = missing.empty? && left.zero? && discarded.zero? && !rows.empty?
+puts "#{kept ? "each job has run" : "VIOLATED"}: #{RUBY_VERSION} seed #{seed} published #{published}, unknown #{(@unknown || []).size}, missing #{missing.size} #{missing.first(3)}, " \
   "run more than once #{rows.count { |_, times| times > 1 }}, waiting #{left}, discarded #{discarded}, faults #{faults}, first processes MB #{memory.first} -> #{memory.last}"
+exit kept
