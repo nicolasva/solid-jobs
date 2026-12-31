@@ -1,0 +1,58 @@
+The workflow comparison.yml, 2026-12-31, commit 17e0726: virtual machines of GitHub, x86-64, four processors. The same jobs of Active Job, all
+published before the first one runs. unreliable: SolidJobs with reliable_fetch = false. sidekiq: 8.1.8, the free version.
+^[[36;1mlscpu | grep -E "Model name|^CPU\\(s\\)"; redis-server --version^[[0m
+Model name:                              Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz
+ruby 4.0.10, x86_64-linux, Active Job 8.1.4.1, load 2.30, 0.67, 0.23
+crash   threads   | the next jobs run: yes | the job runs again after 17.4 s | its neighbours run again: 2 of 2 | jobs lost: 0 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours run again: 0 of 2 | jobs lost: 0 | counted as failures: 0
+crash   unreliable | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   sidekiq   | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 17.4 s | its neighbours run again: 2 of 2 | jobs lost: 0 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours run again: 0 of 2 | jobs lost: 0 | counted as failures: 0
+crash   unreliable | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   sidekiq   | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 17.1 s | its neighbours run again: 1 of 2 | jobs lost: 0 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours run again: 0 of 2 | jobs lost: 0 | counted as failures: 0
+crash   unreliable | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   sidekiq   | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 1 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 17.6 s | its neighbours run again: 2 of 2 | jobs lost: 0 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours run again: 0 of 2 | jobs lost: 0 | counted as failures: 0
+crash   unreliable | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   sidekiq   | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 2 | counted as failures: 0
+crash   threads   | the next jobs run: yes | the job runs again after 17.3 s | its neighbours run again: 2 of 2 | jobs lost: 0 | counted as failures: 0
+crash   processes | the next jobs run: yes | the job runs again after 0.4 s | its neighbours run again: 0 of 2 | jobs lost: 0 | counted as failures: 0
+crash   unreliable | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+crash   sidekiq   | the next jobs run: yes | the job runs again after > 45 s | its neighbours run again: 0 of 2 | jobs lost: 3 | counted as failures: 0
+^[[36;1mlscpu | grep -E "Model name|^CPU\\(s\\)"; redis-server --version^[[0m
+Model name:                              INTEL(R) XEON(R) PLATINUM 8573C
+ruby 4.0.10, x86_64-linux, Active Job 8.1.4.1, load 0.52, 0.13, 0.04
+speed   threads     1 x 10 | nothing  2621 jobs/s,  0.38 ms of CPU | waits   480 jobs/s,  0.54 ms of CPU | computes    75 jobs/s, 13.23 ms of CPU |   67 MB PSS,   63 MB USS | retries 0
+speed   unreliable  1 x 10 | nothing  3516 jobs/s,  0.29 ms of CPU | waits   483 jobs/s,  0.44 ms of CPU | computes    76 jobs/s, 13.10 ms of CPU |   66 MB PSS,   61 MB USS | retries 0
+speed   sidekiq     1 x 10 | nothing  2846 jobs/s,  0.36 ms of CPU | waits   481 jobs/s,  0.46 ms of CPU | computes    76 jobs/s, 13.08 ms of CPU |   61 MB PSS,   56 MB USS | retries 0
+speed   processes   4 x 10 | nothing  7038 jobs/s,  0.42 ms of CPU | waits  1877 jobs/s,  0.63 ms of CPU | computes   148 jobs/s, 25.70 ms of CPU |  153 MB PSS,  115 MB USS | retries 0
+speed   unreliable  4 x 10 | nothing  9621 jobs/s,  0.33 ms of CPU | waits  1887 jobs/s,  0.52 ms of CPU | computes   149 jobs/s, 25.84 ms of CPU |  151 MB PSS,  112 MB USS | retries 0
+speed   sidekiq     4 x 10 | nothing  9210 jobs/s,  0.36 ms of CPU | waits  1901 jobs/s,  0.52 ms of CPU | computes   149 jobs/s, 25.58 ms of CPU |  223 MB PSS,  214 MB USS | retries 0
+speed   threads     1 x 10 | nothing  2606 jobs/s,  0.39 ms of CPU | waits   480 jobs/s,  0.52 ms of CPU | computes    75 jobs/s, 13.33 ms of CPU |   67 MB PSS,   63 MB USS | retries 0
+speed   unreliable  1 x 10 | nothing  3566 jobs/s,  0.28 ms of CPU | waits   482 jobs/s,  0.44 ms of CPU | computes    76 jobs/s, 13.06 ms of CPU |   66 MB PSS,   62 MB USS | retries 0
+speed   sidekiq     1 x 10 | nothing  3143 jobs/s,  0.33 ms of CPU | waits   479 jobs/s,  0.48 ms of CPU | computes    76 jobs/s, 13.04 ms of CPU |   58 MB PSS,   54 MB USS | retries 0
+speed   processes   4 x 10 | nothing  6939 jobs/s,  0.43 ms of CPU | waits  1880 jobs/s,  0.61 ms of CPU | computes   149 jobs/s, 26.00 ms of CPU |  150 MB PSS,  112 MB USS | retries 0
+speed   unreliable  4 x 10 | nothing  9550 jobs/s,  0.34 ms of CPU | waits  1888 jobs/s,  0.55 ms of CPU | computes   149 jobs/s, 25.51 ms of CPU |  150 MB PSS,  112 MB USS | retries 0
+speed   sidekiq     4 x 10 | nothing  8851 jobs/s,  0.36 ms of CPU | waits  1904 jobs/s,  0.56 ms of CPU | computes   150 jobs/s, 25.50 ms of CPU |  222 MB PSS,  214 MB USS | retries 0
+speed   threads     1 x 10 | nothing  2606 jobs/s,  0.39 ms of CPU | waits   478 jobs/s,  0.52 ms of CPU | computes    76 jobs/s, 13.16 ms of CPU |   67 MB PSS,   63 MB USS | retries 0
+speed   unreliable  1 x 10 | nothing  3512 jobs/s,  0.29 ms of CPU | waits   483 jobs/s,  0.45 ms of CPU | computes    74 jobs/s, 13.46 ms of CPU |   66 MB PSS,   61 MB USS | retries 0
+speed   sidekiq     1 x 10 | nothing  2988 jobs/s,  0.34 ms of CPU | waits   481 jobs/s,  0.48 ms of CPU | computes    76 jobs/s, 13.14 ms of CPU |   60 MB PSS,   55 MB USS | retries 0
+speed   processes   4 x 10 | nothing  7045 jobs/s,  0.41 ms of CPU | waits  1862 jobs/s,  0.68 ms of CPU | computes   149 jobs/s, 25.92 ms of CPU |  155 MB PSS,  117 MB USS | retries 0
+speed   unreliable  4 x 10 | nothing  9587 jobs/s,  0.34 ms of CPU | waits  1889 jobs/s,  0.54 ms of CPU | computes   149 jobs/s, 25.61 ms of CPU |  149 MB PSS,  111 MB USS | retries 0
+speed   sidekiq     4 x 10 | nothing  9846 jobs/s,  0.35 ms of CPU | waits  1887 jobs/s,  0.59 ms of CPU | computes   149 jobs/s, 25.61 ms of CPU |  222 MB PSS,  213 MB USS | retries 0
+speed   threads     1 x 10 | nothing  2619 jobs/s,  0.39 ms of CPU | waits   478 jobs/s,  0.53 ms of CPU | computes    75 jobs/s, 13.27 ms of CPU |   67 MB PSS,   63 MB USS | retries 0
+speed   unreliable  1 x 10 | nothing  3500 jobs/s,  0.29 ms of CPU | waits   483 jobs/s,  0.45 ms of CPU | computes    77 jobs/s, 13.04 ms of CPU |   67 MB PSS,   62 MB USS | retries 0
+speed   sidekiq     1 x 10 | nothing  2942 jobs/s,  0.35 ms of CPU | waits   482 jobs/s,  0.46 ms of CPU | computes    76 jobs/s, 13.02 ms of CPU |   60 MB PSS,   55 MB USS | retries 0
+speed   processes   4 x 10 | nothing  7036 jobs/s,  0.42 ms of CPU | waits  1887 jobs/s,  0.59 ms of CPU | computes   151 jobs/s, 25.74 ms of CPU |  149 MB PSS,  111 MB USS | retries 0
+speed   unreliable  4 x 10 | nothing  9616 jobs/s,  0.34 ms of CPU | waits  1914 jobs/s,  0.49 ms of CPU | computes   151 jobs/s, 25.30 ms of CPU |  152 MB PSS,  114 MB USS | retries 0
+speed   sidekiq     4 x 10 | nothing  9696 jobs/s,  0.35 ms of CPU | waits  1895 jobs/s,  0.58 ms of CPU | computes   151 jobs/s, 25.11 ms of CPU |  222 MB PSS,  213 MB USS | retries 0
+speed   threads     1 x 10 | nothing  2592 jobs/s,  0.39 ms of CPU | waits   480 jobs/s,  0.51 ms of CPU | computes    77 jobs/s, 12.97 ms of CPU |   67 MB PSS,   62 MB USS | retries 0
+speed   unreliable  1 x 10 | nothing  3553 jobs/s,  0.28 ms of CPU | waits   482 jobs/s,  0.44 ms of CPU | computes    78 jobs/s, 12.85 ms of CPU |   67 MB PSS,   62 MB USS | retries 0
+speed   sidekiq     1 x 10 | nothing  3196 jobs/s,  0.32 ms of CPU | waits   481 jobs/s,  0.47 ms of CPU | computes    76 jobs/s, 13.06 ms of CPU |   59 MB PSS,   54 MB USS | retries 0
+speed   processes   4 x 10 | nothing  7051 jobs/s,  0.41 ms of CPU | waits  1879 jobs/s,  0.63 ms of CPU | computes   149 jobs/s, 25.82 ms of CPU |  148 MB PSS,  110 MB USS | retries 0
+speed   unreliable  4 x 10 | nothing  9753 jobs/s,  0.33 ms of CPU | waits  1889 jobs/s,  0.53 ms of CPU | computes   151 jobs/s, 25.77 ms of CPU |  152 MB PSS,  114 MB USS | retries 0
+speed   sidekiq     4 x 10 | nothing  9438 jobs/s,  0.35 ms of CPU | waits  1869 jobs/s,  0.58 ms of CPU | computes   150 jobs/s, 25.68 ms of CPU |  222 MB PSS,  213 MB USS | retries 0

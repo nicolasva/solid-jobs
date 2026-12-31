@@ -10,29 +10,31 @@
 
 ## Beside Sidekiq
 
-[Script](compare.rb), [output](compare.txt). The same jobs, with Active Job 8.1 and Active Record, a throwaway PostgreSQL and Redis; Sidekiq 8.1.8, the free version. Ruby 4.0.7 on macOS, two runs on a loaded machine: orders of magnitude.
+[Script](compare.rb), [output](compare_x86_64.txt). The same jobs, with Active Job 8.1 and Active Record, a throwaway PostgreSQL and Redis 8.0; Sidekiq 8.1.8, the free version, whose four processes are started one by one. Ruby 4.0.10, a virtual machine of GitHub with four x86-64 processors and nothing else to do. Medians of five runs.
 
 | | SolidJobs, 1 x 10 threads | Sidekiq, 1 x 10 | SolidJobs, `--processes 4`, 4 x 10 | Sidekiq, 4 processes x 10 |
 |---|---:|---:|---:|---:|
-| jobs that wait 20 ms for PostgreSQL | 422 to 434 /s | 317 to 439 /s | 1,714 to 1,743 /s | 1,400 to 1,750 /s |
-| jobs that compute | 66 to 71 /s | 76 to 78 /s | 249 to 281 /s | 230 to 344 /s |
-| jobs that do nothing | 4,358 to 4,726 /s | 1,008 to 2,635 /s | 4,655 to 8,902 /s | 9,883 to 13,468 /s |
-| memory | 70 MB | 60 to 67 MB | 300 MB | 258 to 266 MB |
-| a job kills its process: it runs again after | 17 s | never | **0.4 s** | never |
-| the two other jobs of this process | run again | lost | run again | not tried |
-| stop with jobs of 30 s, limit of 5 s | 5 s, jobs given back | 5 s, jobs given back | 5 s, jobs given back | not tried |
+| jobs that wait 20 ms for PostgreSQL | 480 /s | 481 /s | 1,879 /s | 1,895 /s |
+| jobs that compute | 75 /s | 76 /s | 149 /s | 150 /s |
+| jobs that do nothing | 2,606 /s | 2,988 /s | 7,038 /s | 9,438 /s |
+| processor time of one that does nothing | 0.39 ms | 0.34 ms | 0.42 ms | 0.35 ms |
+| memory, PSS: what it really takes | 67 MB | 60 MB | **150 MB** | 222 MB |
+| memory, USS: not shared with another process | 63 MB | 55 MB | **112 MB** | 213 MB |
 
-- **About the same speed for real jobs on macOS**: the differences are within those of two runs of the same program.
-- **SolidJobs itself costs a little more.** The machine was too loaded for reliable speeds on Linux, where most of them were in favour of Sidekiq. The processor time of each job depends less on the load:
+**When a job kills its process**, with two other jobs in progress, five runs of each:
 
-| Processor time for each job, 1 x 10 | SolidJobs, macOS | Sidekiq, macOS | SolidJobs, Linux | Sidekiq, Linux |
-|---|---:|---:|---:|---:|
-| does nothing | 0.58 to 0.61 ms | 0.49 to 0.51 ms | 1.56 to 1.65 ms | 1.04 to 1.15 ms |
-| waits 20 ms for PostgreSQL | 0.94 to 0.99 ms | 0.75 to 0.90 ms | 1.95 to 2.27 ms | 1.75 to 1.76 ms |
+| | It runs again after | Jobs lost |
+|---|---:|---:|
+| SolidJobs, `--processes 4` | **0.4 s** | 0 of 15 |
+| SolidJobs, one process | 17.1 to 17.6 s | 0 of 15 |
+| Sidekiq, four processes | never | 12 of 15 |
+| SolidJobs with `reliable_fetch = false` | never | 15 of 15 |
 
-  It counts for an application with thousands of very short jobs in a second, not for one whose jobs last some milliseconds. The speed on Linux has to be measured again on a quiet machine before anything is announced.
-- **No job lost with its process.** The free version of Sidekiq takes a job out of Redis before it runs it. SolidJobs keeps it until its end. The price is that it can run twice.
-- Memory of four processes on Linux: 151 to 157 MB with `--processes 4`, 220 to 222 MB with four processes of Sidekiq. On macOS, `--processes` saves none.
+- **The same speed for real jobs.**
+- **For jobs that do nothing, SolidJobs takes 15 to 20 % more processor time**, and runs 13 to 25 % fewer of them. This is the price of the guarantee: SolidJobs makes a second exchange with Redis to confirm the end of each job. Without it (`reliable_fetch = false`), which is what the free version of Sidekiq offers, SolidJobs takes 0.29 and 0.34 ms and runs 3,516 and 9,616 /s: a little better than Sidekiq.
+- The price of a job that runs again is that it can run twice.
+- This says nothing of Sidekiq Pro or Enterprise, which have other ways to keep the jobs and to share the memory.
+- Earlier figures, on a loaded computer with macOS and in a container with Linux on arm64: [output](compare.txt).
 
 ## Qualified with a real Rails application
 
@@ -63,4 +65,4 @@ They stay what they are for the tasks that use them today.
 
 ## Not done
 
-Runs of several hours; Linux on x86-64; the speed on a quiet Linux machine; the checks on GitHub; a publication of `perform_all_later` in one request; `--processes` with Ractors.
+The runs of 8 and 24 hours ([script](soak.rb)) are not over; a publication of `perform_all_later` in one request; `--processes` with Ractors.
