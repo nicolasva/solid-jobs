@@ -18,6 +18,7 @@ if ENV["ADAPTER"] == "sidekiq"
 end
 SolidJobs.config.poll_interval_average = 0.5
 SolidJobs.config.shutdown_timeout = 5
+SolidJobs.config.reliable_fetch = false if ENV["UNRELIABLE"]
 
 # What Rails does around each job: the connection goes back to the pool.
 ActiveJob::Callbacks.singleton_class.set_callback(:execute, :around) do |_, inner|

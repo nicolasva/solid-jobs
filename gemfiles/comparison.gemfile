@@ -1,0 +1,5 @@
+# frozen_string_literal: true
+
+# For docs/specs/active-job-redis/compare.rb only.
+eval_gemfile File.expand_path("rails_8.1.gemfile", __dir__)
+gem "sidekiq", "~> 8.1"

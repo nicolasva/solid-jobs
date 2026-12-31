@@ -1,0 +1,42 @@
+name: Comparison with Sidekiq
+
+# On a machine of GitHub: x86-64, four processors, and nothing else to do. No result makes it fail.
+on:
+  workflow_dispatch:
+  push:
+    branches: [redis-execution-threads]
+    paths: [docs/specs/active-job-redis/compare.rb, docs/specs/active-job-redis/app.rb, .github/workflows/comparison.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [speed, crash]
+    env:
+      BUNDLE_GEMFILE: ${{ github.workspace }}/gemfiles/comparison.gemfile
+      KINDS: threads,processes,unreliable,sidekiq
+      WHAT: ${{ matrix.what }}
+      ROUNDS: "5"
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install redis-server and PostgreSQL
+        run: sudo apt-get update -q && sudo apt-get install -y -q redis-server postgresql libpq-dev
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "4.0"
+          bundler-cache: true
+
+      - name: Compare
+        run: |
+          export PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -r | head -1)"
+          lscpu | grep -E "Model name|^CPU\\(s\\)"; redis-server --version
+          bundle exec ruby -W0 -Ilib docs/specs/active-job-redis/compare.rb

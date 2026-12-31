@@ -2,7 +2,7 @@
 
 # compare.rb: Active Job on Redis with threads, with --processes, with the warm workers of today, and on Sidekiq. From the
 # root of solid-jobs, with the gems activejob, activerecord, pg and sidekiq. WHAT=speed,crash,hold,stop,timeout,transaction;
-# KINDS=threads,processes,warm,sidekiq; PG_BIN; throwaway servers only.
+# KINDS=threads,processes,unreliable,warm,sidekiq; ROUNDS; PG_BIN; throwaway servers only.
 require "tmpdir"
 require "socket"
 require "fileutils"
@@ -58,6 +58,9 @@ def start_server(kind, processes, threads)
   adapter(kind == :sidekiq ? :sidekiq : :solid_jobs)
   DB.exec("TRUNCATE results")
   @ending = false
+  # As the free version of Sidekiq: a job leaves Redis before it runs.
+  ENV["UNRELIABLE"] = kind == :unreliable ? "1" : nil
+  kind = processes == 1 ? :threads : :processes if kind == :unreliable
   log = {out: "#{DIR}/log", err: "#{DIR}/log", pgroup: true}
   @groups = case kind
   when :threads then [supervised(*RUBY, "exe/solid-jobs", "-r", "#{HERE}/app.rb", "-c", threads.to_s, "--redis-execution-mode", "thread", **log)]
@@ -105,13 +108,20 @@ end
 
 def children(pid) = `pgrep -P #{pid}`.split.map(&:to_i)
 def processes_of_server = @groups.flat_map { |pid, _| [pid, *children(pid)] }
-# The memory that belongs to each process alone.
+# The memory of all the processes in MB. PSS counts a page that n processes share for 1/n in each one: the sum is what
+# the server really takes. USS only counts what no other process shares.
 def memory
-  processes_of_server.sum do |pid|
-    if File.exist?("/proc/#{pid}/smaps_rollup") then File.read("/proc/#{pid}/smaps_rollup")[/^Pss:\s+(\d+)/, 1].to_i / 1024.0
-    else `footprint -p #{pid} 2>/dev/null`[/Footprint: ([\d.]+) MB/, 1].to_f
+  pss = uss = 0
+  processes_of_server.each do |pid|
+    if File.exist?("/proc/#{pid}/smaps_rollup")
+      sizes = File.read("/proc/#{pid}/smaps_rollup").scan(/^(\w+):\s+(\d+)/).to_h { |name, size| [name, size.to_i / 1024.0] }
+      pss += sizes["Pss"]
+      uss += sizes["Private_Clean"] + sizes["Private_Dirty"]
+    else # macOS has neither
+      pss += `footprint -p #{pid} 2>/dev/null`[/Footprint: ([\d.]+) MB/, 1].to_f
     end
-  end.round
+  end
+  uss.positive? ? format("%4d MB PSS, %4d MB USS", pss, uss) : format("%4d MB", pss)
 end
 def done = redis("GET", "done").to_i
 def waiting = redis("LLEN", "solid_jobs:channel:default") + redis("LLEN", "queue:default")
@@ -130,11 +140,12 @@ def idle_cpu
   ((cpu - before) / 5 * 100).round(1)
 end
 
-KINDS = {threads: [1, 10], processes: [4, 3], warm: [4, 1], sidekiq: [1, 10]}.slice(*ENV.fetch("KINDS", "threads,processes,warm,sidekiq").split(",").map(&:to_sym)).freeze
+KINDS = {threads: [1, 10], processes: [4, 3], unreliable: [1, 10], warm: [4, 1], sidekiq: [1, 10]}.slice(*ENV.fetch("KINDS", "threads,processes,unreliable,warm,sidekiq").split(",").map(&:to_sym)).freeze
 puts "#{RUBY_DESCRIPTION[/ruby \S+/]}, #{RUBY_PLATFORM}, Active Job #{ActiveJob.version}, load #{`uptime`[/averages?: (.*)/, 1]}"
 what = ENV.fetch("WHAT", "speed,crash,hold,stop,timeout,transaction").split(",")
 if what.include?("speed")
-  [[:threads, 1, 10], [:processes, 2, 10], [:processes, 4, 10], [:sidekiq, 1, 10], [:sidekiq, 4, 10], [:warm, 4, 1], [:warm, 12, 1]].select { |kind, _| KINDS.key?(kind) }.each do |kind, processes, threads|
+  [[:threads, 1, 10], [:unreliable, 1, 10], [:sidekiq, 1, 10], [:processes, 4, 10], [:unreliable, 4, 10], [:sidekiq, 4, 10], [:warm, 4, 1], [:warm, 12, 1]]
+    .cycle(ENV.fetch("ROUNDS", "1").to_i).select { |kind, _| KINDS.key?(kind) }.each do |kind, processes, threads|
     start_server(kind, processes, threads)
     idle = ENV["IDLE"] ? idle_cpu : 0
     speeds = [[Nothing, 10_000], [Waits, 1500], [Computes, 500]].select { |job, _| ENV.fetch("JOBS", "nothing,waits,computes").include?(job.name.downcase) }.map do |job, number|
@@ -153,12 +164,13 @@ if what.include?("speed")
       wait(120) { done == number + 50 }
       [job.name.downcase, ((done - before) / (now - started)).round, (cpu - used) * 1000 / (number + 50 - before)]
     end
-    puts format("speed   %-9s %2d x %-2d | #{speeds.map { |name, speed, cost| format("%s %5d jobs/s, %5.2f ms of CPU", name, speed, cost) }.join(" | ")} | %4d MB | idle %4.1f %% CPU | retries %d", kind, processes, threads, memory, idle, failures)
+    puts format("speed   %-10s %2d x %-2d | #{speeds.map { |name, speed, cost| format("%s %5d jobs/s, %5.2f ms of CPU", name, speed, cost) }.join(" | ")} | %s | idle %4.1f %% CPU | retries %d", kind, processes, threads, memory, idle, failures)
     stop_server
   end
 end
 if what.include?("crash")
-  KINDS.to_a.product((1..ENV.fetch("ROUNDS", "3").to_i).to_a).each do |(kind, (processes, threads)), _|
+  # The same number of processes for both, where a job takes one of them with it.
+  KINDS.merge(KINDS.key?(:sidekiq) ? {sidekiq: [4, 3]} : {}).to_a.cycle(ENV.fetch("ROUNDS", "3").to_i) do |kind, (processes, threads)|
     start_server(kind, processes, threads)
     2.times { |n| Lasts.perform_later(n, 4) }
     wait { rows("started") == 2 }

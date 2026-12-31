@@ -582,7 +582,9 @@ exit.
 
 ## Migrating from Sidekiq
 
-**If all your jobs use Active Job** (`class MyJob < ApplicationJob`), their code does not change:
+**If all your jobs use Active Job** (`class MyJob < ApplicationJob`), their code does not change.
+[The whole procedure](docs/migrating-from-sidekiq.md), with the return, moves a queue at a time. In
+short:
 
 1. `config.active_job.queue_adapter = :solid_jobs`.
 2. `config.redis_execution_mode = :thread` in `SolidJobs.configure`.
