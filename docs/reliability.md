@@ -564,7 +564,38 @@ Ruby 3.3 and 3.4 with several Ractors do not concern such a server. What changes
 - **A job that refuses to stop is cut.** `shutdown_timeout` seconds after the stop, a job gets
   `ExecutionHalt`, and goes back to its channel. If it rescues this and goes on, its thread is
   ended `STOP_GRACE` seconds later, its server names it, and the next server runs the job again.
-- **A crash of Ruby takes all the jobs in progress of the process**, as with Ractors.
+- **A crash of Ruby takes all the jobs in progress of the process**, as with Ractors. With
+  [several processes](#several-processes), those of the others go on.
+- **A job of Active Job with steps** (`ActiveJob::Continuable`, Rails 8.1) sees the stop of its
+  server at its next step, and goes on from there later.
+
+## Several processes
+
+With `solid-jobs --processes N`, each process is a server of its own for Redis, with its own
+identity, beat and claims. All that this document says of a server holds for each of them. The
+first process watches them:
+
+| What happens | What follows |
+|---|---|
+| A process ends, by a crash of Ruby, `SIGKILL` or `exit!` | Its jobs go back at once, and another process starts. The crash counts for [`max_crashes`](#when-a-task-ends-its-server-each-time) |
+| Its successors end within a minute too | Each one starts later than the last: after 1, 2, 4 seconds, up to 30 |
+| None of the processes could start at all | The whole server ends with status 1 |
+| A job keeps the lock of Ruby for long, in one call in C | The first process keeps its claims alive in Redis: no other server takes its jobs |
+| A process gives no sign of life for `frozen_process_timeout` seconds (600) | It is killed, and its jobs go back. A job of a single call in C that is longer needs a higher value |
+| The first process is killed | The others see it at once and stop, as after `TERM`. The supervisor starts everything again |
+| `TERM` or `INT` | Each process stops within `--timeout`, as below. One that is still there more than 15 seconds after this time is killed |
+| `TSTP` | No process takes a new job, and one that ends is not replaced |
+| The server is told to stop from the web page or by `Node` | Only this process stops, and is not replaced. The first process ends with the last one |
+| Redis does not answer | The first process tries again. Should it end before, another server takes the jobs back, as after any crash |
+
+A supervisor must watch the first process, and give it 20 seconds more than `--timeout` before it
+kills it. With Docker and Kubernetes, one process for each container stays the simplest;
+`--processes` then shares the memory of one application.
+
+**A job can run more than once**, with this option as without: a process that is killed after
+the work and before the acknowledgement leaves a job that runs again. In the trials that kill
+processes at random (`docs/specs/active-job-redis/chaos.rb`), no job was lost, and up to 6 in a
+thousand ran more than once.
 
 ## Bounded shutdown
 

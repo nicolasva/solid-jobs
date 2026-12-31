@@ -3,6 +3,7 @@
 # app.rb: the application of compare.rb, with the real Active Job and Active Record.
 require "active_record"
 require "active_job"
+require "redis_client"
 require "solid_jobs"
 require "active_job/queue_adapters/solid_jobs_adapter"
 
@@ -10,6 +11,11 @@ ActiveRecord::Base.establish_connection(adapter: "postgresql", host: ENV.fetch("
 class Result < ActiveRecord::Base; end
 ActiveJob::Base.logger = Logger.new(File::NULL)
 ActiveJob::Base.queue_adapter = :solid_jobs
+if ENV["ADAPTER"] == "sidekiq"
+  require "sidekiq"
+  require "active_job/queue_adapters/sidekiq_adapter"
+  ActiveJob::Base.queue_adapter = :sidekiq
+end
 SolidJobs.config.poll_interval_average = 0.5
 SolidJobs.config.shutdown_timeout = 5
 
@@ -20,13 +26,21 @@ ensure
   ActiveRecord::Base.connection_handler.clear_active_connections!
 end
 
+COUNTER = RedisClient.config(url: ENV.fetch("REDIS_URL")).new_pool(size: 60)
 class Note < ActiveJob::Base
   def note(name, number) = Result.create!(name: name, number: number, pid: Process.pid)
 end
-class Waits < ActiveJob::Base # as a job that waits for a database or for the network
+# Counts its jobs, at the same price for each solution.
+class Counted < ActiveJob::Base
+  after_perform { COUNTER.call("INCR", "done") }
+end
+class Nothing < Counted # what the program itself costs
+  def perform(_) = nil
+end
+class Waits < Counted # as a job that waits for a database or for the network
   def perform(_) = Result.connection.execute("SELECT pg_sleep(0.02)")
 end
-class Computes < ActiveJob::Base # about 10 ms of Ruby
+class Computes < Counted # about 10 ms of Ruby
   def perform(_) = 200_000.times.sum { |n| n & 3 }
 end
 class Lasts < Note

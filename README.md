@@ -424,10 +424,45 @@ The server then has no Ractor for them. Use it for Active Job, and for tasks who
 not run in a Ractor. Interceptors, instrumenter, logger and the blocks of a task are the
 objects of the application, and need not be shareable. `SolidJobs.config` is that of the
 application. As with Sidekiq, threads help the jobs that wait for a database or for the network,
-not those that compute: for these, start several servers. To move one channel at a time, start
-one more server with `--channel` and `--redis-execution-mode`. The code must be thread-safe, and
-the pool of Active Record needs at least `concurrency` connections.
+not those that compute: for these, use [several processes](#several-processes). To move one
+channel at a time, start one more server with `--channel` and `--redis-execution-mode`. The code
+must be thread-safe, and the pool of Active Record needs at least `concurrency` connections: a
+server that starts with a smaller pool logs a warning.
 [docs/reliability.md](docs/reliability.md#redis-channels-in-threads) says what changes.
+
+In a Rails application, each job in a thread, and each task, runs inside the executor and the
+reloader of Rails: `CurrentAttributes` start empty, the connections go back to their pool, and
+in development the code that has changed is loaded again. This holds for the channels of
+SolidEngine in threads too.
+
+### Several processes
+
+```sh
+bundle exec solid-jobs --processes 4 --concurrency 10 --redis-execution-mode thread
+```
+
+(or `processes: 4` in the YAML file.) The application is loaded once, then copied with `fork`
+into four processes. Each one is an ordinary server with ten threads, which takes its jobs from
+Redis itself: this example runs 40 jobs at the same time. The first process runs no job. It
+passes the signals on, replaces a process that has ended and gives its jobs back at once, and
+kills one that has been frozen for `config.frozen_process_timeout` seconds (600 by default,
+`nil` for never). Threads are needed: with Ractors, one process already uses all the processors.
+
+A connection must not be shared between processes. SolidJobs closes its own and those of Active
+Record before each `fork`. For the others:
+
+```ruby
+SolidJobs.configure do |config|
+  config.on(:before_fork) { SEARCH.close }   # in the first process, before each fork
+  config.on(:after_fork) { SEARCH.connect }  # in each new process, before its first job
+end
+```
+
+A thread that the application starts while it loads does not exist in the new processes either:
+start it in `after_fork`. On macOS, some libraries do not work after `fork`; for development,
+one process without this option is safer.
+[docs/reliability.md](docs/reliability.md#several-processes) describes what happens when a
+process ends, freezes, or loses its first process.
 
 ### Reliability of the SolidEngine backend
 
@@ -547,8 +582,23 @@ exit.
 
 ## Migrating from Sidekiq
 
-There is no transparent migration path because compatibility is intentionally
-absent:
+**If all your jobs use Active Job** (`class MyJob < ApplicationJob`), their code does not change:
+
+1. `config.active_job.queue_adapter = :solid_jobs`.
+2. `config.redis_execution_mode = :thread` in `SolidJobs.configure`.
+3. Start `solid-jobs` with one `--channel` for each queue, and `--processes N` in the place of N
+   processes of Sidekiq.
+4. Let Sidekiq end its queues, its retries and its scheduled jobs before you stop it: SolidJobs
+   does not read them.
+
+A job whose error goes beyond `retry_on` is tried up to 25 times more, as with Sidekiq.
+
+This does not cover what such an application takes from Sidekiq itself: `sidekiq_options` in a
+job of Active Job, middleware, periodic jobs, batches, unique jobs, limits of rate, and the
+libraries that extend Sidekiq.
+
+**For the jobs that include `Sidekiq::Job`**, there is no transparent migration path because
+compatibility is intentionally absent:
 
 1. Replace `include Sidekiq::Job` with `include SolidJobs::Task`.
 2. Replace `sidekiq_options` with `task_options`.
@@ -558,6 +608,9 @@ absent:
 5. Drain or export existing Sidekiq queues before switching. SolidJobs will not
    consume them.
 6. Start SolidJobs with `--channel`; `--queue` is not accepted.
+
+[This comparison](docs/specs/active-job-redis/COMPARISON.md) gives the speed, the memory and the
+behaviour after a crash of both, with the same jobs of Active Job.
 
 The Active Job adapter remains available as
 `ActiveJob::QueueAdapters::SolidJobsAdapter`, but it writes only SolidJobs

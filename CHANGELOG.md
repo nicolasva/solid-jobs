@@ -41,6 +41,18 @@ Upgrade if some of your channels are on SolidEngine.
   Ractor. Nothing changes without this setting, nor does `execution_mode` change its meaning. A
   server with Ractors now warns at its start that the jobs of Active Job will fail there, and
   their error names the setting.
+- **`solid-jobs --processes N`** (or `processes:` in the YAML file): N servers in threads, forked
+  from one application that is loaded once. The first process replaces one that has ended, gives
+  its jobs back at once, and kills one that is frozen (`config.frozen_process_timeout`, 600
+  seconds). The hooks `before_fork` and `after_fork` are for the connections of the application.
+- In a Rails application, a job or a task in a thread runs inside the reloader of Rails: its code
+  is loaded again in development, and `CurrentAttributes` of the task before do not stay. This
+  also changes the channels of SolidEngine with `execution_mode = :thread`.
+- A job of Active Job with steps sees the stop of its server, in threads: `stopping?` always
+  answered false.
+- A server in threads warns when a pool of Active Record is smaller than its concurrency.
+- `gem "solid-jobs"` in a Gemfile is enough: Bundler did not find the file to load, and
+  `require: "solid_jobs"` was needed. It still works.
 - `auth_token:` in the definition of a SolidEngine backend, for a server that asks for a token
   on TCP.
 - Every error of the SolidEngine client answers `outcome_unknown?`: true if the engine may
