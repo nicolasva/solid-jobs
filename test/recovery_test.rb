@@ -30,7 +30,6 @@ class RecoveryTest < Minitest::Test
 
   # Another Redis user for the server under test, whose ACL refuses one command.
   SERVER_USER = {username: "server", password: "secret"}.freeze
-  DEAD = "#{Socket.gethostname}:999999:dead".freeze
 
   # What a claimed list can hold instead of a job, with the reason given in the
   # quarantine.
@@ -42,6 +41,9 @@ class RecoveryTest < Minitest::Test
     '{"channel":"default"}' => "missing_id",
     '{"id":"lost"}' => "missing_channel",
   }.transform_keys(&:b).freeze
+
+  # Asked in each test: macOS can change the name of the host during a run.
+  def dead = @dead ||= "#{Socket.gethostname}:999999:dead".freeze
 
   def setup
     super
@@ -115,7 +117,7 @@ class RecoveryTest < Minitest::Test
   def test_the_scheduler_never_takes_back_the_jobs_of_its_own_node
     publish("CountedRunJob", 0)
     refute_nil SolidJobs::Claim.new(@config, identity: @config.identity, processor_id: 0).next
-    claim_of(DEAD, "abandoned")
+    claim_of(dead, "abandoned")
     write_lasting_beat
 
     with_beat_interval(0) do
@@ -135,10 +137,10 @@ class RecoveryTest < Minitest::Test
   # R04b: two containers can have the same host name, and each one only sees its
   # own processes. Such a server was taken for a dead one at once.
   def test_a_server_whose_process_is_not_visible_is_gone_after_three_beats
-    claim_of(DEAD, "job")
+    claim_of(dead, "job")
 
     {0 => 0, 14 => 0, 16 => 1}.each do |silence, recovered|
-      write_beat(DEAD, silence: silence)
+      write_beat(dead, silence: silence)
       assert_equal recovered, recover, "silent for #{silence} s"
     end
     assert_equal ["job"], ready_ids
@@ -159,11 +161,11 @@ class RecoveryTest < Minitest::Test
   def test_the_clocks_of_the_hosts_do_not_matter
     claim_of("other-host:1:late", "late")
     claim_of("other-host:1:early", "early")
-    claim_of(DEAD, "gone")
+    claim_of(dead, "gone")
 
     write_beat("other-host:1:late", late: 120)
     write_beat("other-host:1:early", late: -120)
-    write_beat(DEAD, silence: 16, late: -120)
+    write_beat(dead, silence: 16, late: -120)
 
     assert_equal 1, recover
     assert_equal ["gone"], ready_ids
@@ -251,8 +253,8 @@ class RecoveryTest < Minitest::Test
     alive = "other-host:1:alive"
     claim_of(alive, "running")
     write_beat(alive)
-    claim_of(DEAD, "abandoned")
-    write_beat(DEAD, silence: 16)
+    claim_of(dead, "abandoned")
+    write_beat(dead, silence: 16)
     write_lasting_beat
     with_beat_interval(0.5) do
       run_scheduler do
@@ -274,10 +276,10 @@ class RecoveryTest < Minitest::Test
   # Another container with the same host name also lives without a process that
   # is visible here.
   def test_a_scheduler_does_not_believe_a_vanished_beat_because_no_process_is_visible
-    claim_of(DEAD, "job")
+    claim_of(dead, "job")
 
     assert_equal 0, look
-    write_beat(DEAD, silence: 16)
+    write_beat(dead, silence: 16)
     assert_equal 1, look
   end
 
@@ -304,7 +306,7 @@ class RecoveryTest < Minitest::Test
   # After an outage, the servers of the other hosts have no beat yet.
   def test_a_start_leaves_the_servers_of_other_hosts_to_its_scheduler
     claim_of("other-host:1:dead", "far")
-    claim_of(DEAD, "near")
+    claim_of(dead, "near")
     @config.poll_interval_average = 3_600
 
     @server = SolidJobs::Conductor.new(config: @config).start
@@ -322,9 +324,9 @@ class RecoveryTest < Minitest::Test
   # the others.
   def test_an_unreadable_claim_goes_to_the_quarantine_and_the_others_come_back
     UNREADABLE.each_key.with_index do |raw, index|
-      claim_of(DEAD, "first-#{index}", index)
-      redis("LPUSH", SolidJobs::Keyspace.claimed(DEAD, index), raw)
-      claim_of(DEAD, "last-#{index}", index)
+      claim_of(dead, "first-#{index}", index)
+      redis("LPUSH", SolidJobs::Keyspace.claimed(dead, index), raw)
+      claim_of(dead, "last-#{index}", index)
     end
 
     assert_equal 2 * UNREADABLE.size, recover
@@ -340,26 +342,26 @@ class RecoveryTest < Minitest::Test
   # wanted to recover it did not start.
   def test_a_job_that_redis_refuses_stays_claimed_and_the_others_come_back
     redis("SET", SolidJobs::Keyspace.channel("odd"), "not a list")
-    claim_of(DEAD, "refused", 0, channel: "odd")
-    claim_of(DEAD, "free", 1)
+    claim_of(dead, "refused", 0, channel: "odd")
+    claim_of(dead, "free", 1)
 
     @server = SolidJobs::Conductor.new(config: @config).start
     wait_until(8) { runs == 1 }
 
-    assert_equal ["refused"], ids(SolidJobs::Keyspace.claimed(DEAD, 0))
+    assert_equal ["refused"], ids(SolidJobs::Keyspace.claimed(dead, 0))
     assert_match(/could not give back the jobs of \S+:claimed:0/, @log.string)
   end
 
   # A user whose commands are allowed one by one may lack the one that tells how
   # long a node has been silent: the server still starts and runs its jobs.
   def test_a_server_starts_when_redis_refuses_to_judge_the_other_nodes
-    claim_of(DEAD, "left")
+    claim_of(dead, "left")
     publish("CountedRunJob", 1)
 
     @server = SolidJobs::Conductor.new(config: other(restricted("-pttl"))).start
     wait_until(8) { runs == 1 }
 
-    assert_equal ["left"], ids(SolidJobs::Keyspace.claimed(DEAD, 0))
+    assert_equal ["left"], ids(SolidJobs::Keyspace.claimed(dead, 0))
     assert_match(/could not give back the jobs of \S+:dead, they stay there: .*NOPERM/, @log.string)
   end
 
@@ -390,7 +392,7 @@ class RecoveryTest < Minitest::Test
     config = other(SolidRedis::Config.new(url: proxy.url, timeout: 1, reconnect_attempts: 1))
     recovered = []
     config.instrumenter = instrumenter { |name, payload| recovered << payload.fetch(:job_id) if name == "job.recovered" }
-    %w[a b].each { |id| claim_of(DEAD, id) }
+    %w[a b].each { |id| claim_of(dead, id) }
     proxy.drop_next_response_for_argument!(SolidJobs::Recovery::RESTORE_ONE)
 
     assert_equal 2, SolidJobs::Recovery.call(config: config).result
@@ -429,7 +431,7 @@ class RecoveryTest < Minitest::Test
       JSON.generate("id" => "current", "channel" => "default", "task" => "AnyJob", "arguments" => [2**60, []],
                     SolidJobs::PublicationBarrier::FIELD => "0123456789abcdef"),
     ]
-    payloads.each_with_index { |payload, index| redis("LPUSH", SolidJobs::Keyspace.claimed(DEAD, index), payload) }
+    payloads.each_with_index { |payload, index| redis("LPUSH", SolidJobs::Keyspace.claimed(dead, index), payload) }
 
     assert_equal payloads.size, SolidJobs::Recovery.call(config: @config).result
 

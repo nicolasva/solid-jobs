@@ -586,6 +586,21 @@ Ruby 3.3 and 3.4 with several Ractors do not concern such a server. What changes
 - **A job of Active Job with steps** (`ActiveJob::Continuable`, Rails 8.1) sees the stop of its
   server at its next step, and goes on from there later.
 
+## Memory on Linux
+
+The memory of a server grows during its first hours, then stays level: Ruby collects its dead
+objects rarely, and the allocator of glibc keeps what is free in pieces. In runs of 8 and 24 hours
+with a small Rails application, a process of `--processes 3` stayed near 120 MB on Ruby 4.0, a
+server of one process near 170 MB, and no leak was found
+([figures](https://github.com/nicolasva/solid-jobs/blob/main/docs/specs/active-job-redis/COMPARISON.md#memory)).
+Measure yours over several hours before you set a limit.
+
+`MALLOC_ARENA_MAX=2` in the environment of the server makes this smaller. SolidJobs does not set it:
+
+- with the channels in threads, it took 6 to 10 % less memory, with no clear effect on the speed;
+- with Ractors, 28 to 38 % less, but jobs that allocate much were 15 to 22 % fewer a second, and
+  took about 40 % longer. Use it there only if memory matters more than speed.
+
 ## Several processes
 
 With `solid-jobs --processes N`, each process is a server of its own for Redis, with its own

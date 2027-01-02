@@ -56,10 +56,15 @@ end
 def redis(...) = SolidJobs.redis_pool.call(...)
 def children(server) = `pgrep -P #{server.pid}`.split.map(&:to_i)
 def kill(signal, pid) = pid && (Process.kill(signal, pid) rescue nil)
-def waiting
-  redis("LLEN", "solid_jobs:channel:default") + redis("ZCARD", "solid_jobs:planned") + redis("ZCARD", "solid_jobs:retries") +
-    redis("KEYS", "solid_jobs:node:*:claimed:*").sum { |key| redis("TYPE", key) == "list" ? redis("LLEN", key) : 0 }
-end
+# All the lists at one moment: a job that moves from one to the next is always counted.
+COUNT = <<~LUA
+  local n = redis.call("llen", "solid_jobs:channel:default") + redis.call("zcard", "solid_jobs:planned") + redis.call("zcard", "solid_jobs:retries")
+  for _, key in ipairs(redis.call("keys", "solid_jobs:node:*:claimed:*")) do
+    if redis.call("type", key).ok == "list" then n = n + redis.call("llen", key) end
+  end
+  return n
+LUA
+def waiting = redis("EVAL", COUNT, 0)
 # MB and open files of each process of the calm server, the first one included.
 def state
   [@calm.pid, *children(@calm)].map do |pid|

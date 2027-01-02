@@ -91,11 +91,15 @@ until now > ends
 end
 @enough = true
 publisher.join
-waiting = lambda do
-  redis = SolidJobs.redis_pool
-  redis.call("LLEN", "solid_jobs:channel:default") + redis.call("ZCARD", "solid_jobs:planned") + redis.call("ZCARD", "solid_jobs:retries") +
-    redis.call("KEYS", "solid_jobs:node:*:claimed:*").sum { |key| redis.call("TYPE", key) == "list" ? redis.call("LLEN", key) : 0 }
-end
+# All the lists at one moment: a job that moves from one to the next is always counted.
+COUNT = <<~LUA
+  local n = redis.call("llen", "solid_jobs:channel:default") + redis.call("zcard", "solid_jobs:planned") + redis.call("zcard", "solid_jobs:retries")
+  for _, key in ipairs(redis.call("keys", "solid_jobs:node:*:claimed:*")) do
+    if redis.call("type", key).ok == "list" then n = n + redis.call("llen", key) end
+  end
+  return n
+LUA
+waiting = -> { SolidJobs.redis_pool.call("EVAL", COUNT, 0) }
 limit = now + 120
 sleep 0.5 until waiting.call.zero? || now > limit
 rows = db.exec("SELECT value::int, count(*) FROM notes WHERE name = 'copied' GROUP BY 1").to_h { |row| row.values.map(&:to_i) }

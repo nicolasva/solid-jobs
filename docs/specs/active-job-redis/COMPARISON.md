@@ -1,6 +1,6 @@
 # Active Job on Redis: threads, processes, warm workers, Sidekiq
 
-2026-12-31. Nothing here is in a published version yet.
+2026-12-31, campaigns added on 2027-01-02. Published in 0.13.0.
 
 | | What it is | State |
 |---|---|---|
@@ -63,6 +63,36 @@ They stay what they are for the tasks that use them today.
 
 [Script](beat.rb), [output](beat.txt). 25 threads that all compute: 6.6 s at most without a beat; 50 threads: 11.8 s. Another server takes the jobs after 60 s, or after 15 s when the process has gone. One sort of 40 million numbers: 13 s in a thread, 27 s in a Ractor. With `--processes`, the first process prolongs the claims of a silent one.
 
+## Runs of 8 and 24 hours
+
+[soak.rb](soak.rb), with a real Rails 8.1 application on Linux arm64, all on commit `f293a41`. Two servers share the jobs: a calm one, whose memory is followed, and one that is killed, frozen, stopped and started again, while Redis falls silent now and then. Every ten minutes, the publication stops until nothing waits, and each job must have written its row.
+
+| | Jobs | Lost | Arguments changed | Ran more than once |
+|---|---:|---:|---:|---:|
+| 8 h, Ruby 3.4, one process | 3,383,678 | 0 | 0 | 642 |
+| 8 h, Ruby 4.0, one process | 3,382,745 | 0 | 0 | 962 |
+| 24 h, Ruby 4.0, three processes, 10,163 faults | 1,699,008 | 0 | 0 | 182 |
+| memory, four runs of 8 h, Ruby 3.4 and 4.0 | 6,772,401 | 0 | 0 | 1,018 |
+
+- A publication that Redis did not answer may or may not have been stored: 348 in the second run and 1,243 in the third are counted apart, not as lost.
+- About half of the jobs went to the calm server.
+- One of the memory runs was cut when the machine ran out of memory. It does not count, and was done again from its start. Another one raised a false alarm: the script read the lists one after the other and missed a job that was moving. It now reads them at one moment.
+
+## Memory
+
+No leak was found, on 3.4 or on 4.0. 320,000 jobs that do nothing, with a forced garbage collection: 31.6 MB before and after on 3.4, 32.4 and 32.6 MB on 4.0. After three to four hours of the Rails application, a single collection brings a process back to the live objects of a short trial.
+
+What grows at first is dead objects that Ruby collects rarely, pages that it keeps, and fragmentation. A process of `--processes 3` then stays near 116 MB on 4.0, flat for the last three hours of the 24, and a server of one process near 168 MB; on 3.4 it goes up and down between 81 and 101 MB.
+
+`MALLOC_ARENA_MAX=2`, against the default value, medians:
+
+| | Memory, PSS | Jobs that allocate much | Their median duration |
+|---|---:|---:|---:|
+| threads, Ruby 4.0 | -10 % | no clear effect | no clear effect |
+| threads, Ruby 3.4 | -6 % | -4 %, within the noise | +6 %, within the noise |
+| Ractors, Ruby 4.0 | -38 % | -15 % | +44 % |
+| Ractors, Ruby 3.4 | -28 % | -22 % | +38 % |
+
 ## Not done
 
-The runs of 8 and 24 hours ([script](soak.rb)) are not over; a publication of `perform_all_later` in one request; `--processes` with Ractors.
+The start of a job on an idle server: it looks at Redis every 0.25 s, so a job waits 127 ms (median) and 250 ms (p99) there. Also a publication of `perform_all_later` in one request; `--processes` with Ractors.

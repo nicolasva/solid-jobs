@@ -2,9 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.13.0] - 2027-01-02
 
-Upgrade if some of your channels are on SolidEngine.
+The jobs of Active Job can run on the channels of Redis. Upgrade if some of your channels are on
+SolidEngine, or if a task changes its arguments while it runs: read "Changed" first.
 
 ### Fixed
 
