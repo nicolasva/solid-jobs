@@ -3,9 +3,6 @@ name: Comparison with Sidekiq
 # On a machine of GitHub: x86-64, four processors, and nothing else to do. No result makes it fail.
 on:
   workflow_dispatch:
-  push:
-    branches: [redis-execution-threads]
-    paths: [docs/specs/active-job-redis/compare.rb, docs/specs/active-job-redis/app.rb, .github/workflows/comparison.yml]
 
 permissions:
   contents: read
